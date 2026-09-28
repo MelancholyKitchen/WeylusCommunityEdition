@@ -30,11 +30,43 @@ mod web;
 mod websocket;
 mod weylus;
 
-/// Frame pacing on Windows. The video loop waits with recv_timeout, and Windows rounds every wait
-/// up to the default 15.6 ms timer tick, so a target frame rate that needs finer pacing gets far
-/// fewer frames than requested (H-M-H/Weylus#564 measured 23 -> 52 fps after setting a 1 ms period).
-/// Windows 11 can also put a windowless background process on EcoQoS (efficiency cores, timer
-/// requests ignored); opt out of both, as a video server should. Failures are logged, never fatal.
+/// Per-monitor DPI awareness (v2) on Windows. Falls back to per-monitor v1 on older Windows and
+/// logs the effective awareness so physical-pixel capture and input stay aligned.
+#[cfg(target_os = "windows")]
+fn set_dpi_awareness() {
+    use winapi::shared::windef::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use winapi::um::errhandlingapi::GetLastError;
+    use winapi::um::winuser::{
+        AreDpiAwarenessContextsEqual, GetAwarenessFromDpiAwarenessContext,
+        GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
+    };
+    unsafe {
+        let ok = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let err = if ok == 0 { GetLastError() } else { 0 };
+        let mut ok_v1 = 0;
+        if ok == 0 {
+            ok_v1 = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+        }
+        let ctx = GetThreadDpiAwarenessContext();
+        let awareness = GetAwarenessFromDpiAwarenessContext(ctx);
+        let is_v2 = AreDpiAwarenessContextsEqual(ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0;
+        if awareness == 2 {
+            info!(
+                "DPI awareness: per-monitor (v2={}, set_v2={}, set_v1={}, error={})",
+                is_v2, ok != 0, ok_v1 != 0, err
+            );
+        } else {
+            warn!(
+                "DPI awareness: NOT per-monitor (awareness={}, set_v2={}, set_v1={}, error={})",
+                awareness, ok != 0, ok_v1 != 0, err
+            );
+        }
+    }
+}
+
+/// Frame pacing on Windows: 1 ms timer period and opt out of EcoQoS / power throttling.
 #[cfg(target_os = "windows")]
 fn set_windows_timing() {
     use std::ffi::c_void;
@@ -58,9 +90,9 @@ fn set_windows_timing() {
         ) -> i32;
         fn GetLastError() -> u32;
     }
-    const PROCESS_POWER_THROTTLING: i32 = 4; // PROCESS_INFORMATION_CLASS::ProcessPowerThrottling
+    const PROCESS_POWER_THROTTLING: i32 = 4;
     const EXECUTION_SPEED: u32 = 0x1;
-    const IGNORE_TIMER_RESOLUTION: u32 = 0x4; // Windows 11
+    const IGNORE_TIMER_RESOLUTION: u32 = 0x4;
     unsafe {
         let timer = timeBeginPeriod(1);
         let set = |mask: u32| {
@@ -80,7 +112,6 @@ fn set_windows_timing() {
         let mut ok = set(mask);
         let err = if ok { 0 } else { GetLastError() };
         if !ok {
-            // Windows 10 does not know IGNORE_TIMER_RESOLUTION.
             mask = EXECUTION_SPEED;
             ok = set(mask);
         }
@@ -100,6 +131,8 @@ fn main() {
 
     log::setup_logging(sender);
 
+    #[cfg(target_os = "windows")]
+    set_dpi_awareness();
     #[cfg(target_os = "windows")]
     set_windows_timing();
 
