@@ -217,6 +217,8 @@ mod tests {
             try_nvenc: true,
             try_videotoolbox: false,
             try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
         };
         let mut encoder =
             video::VideoEncoder::new(width, height, width, height, |_| {}, opts).unwrap();
@@ -252,6 +254,8 @@ mod tests {
             try_nvenc: true,
             try_videotoolbox: false,
             try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
         };
         let mut encoder =
             video::VideoEncoder::new(width, height, width, height, |_| {}, opts).unwrap();
@@ -276,6 +280,8 @@ mod tests {
             try_nvenc: false,
             try_videotoolbox: false,
             try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
         };
         let mut encoder =
             video::VideoEncoder::new(WIDTH, HEIGHT, WIDTH, HEIGHT, |_| {}, opts).unwrap();
@@ -305,6 +311,8 @@ mod tests {
             try_nvenc: false,
             try_videotoolbox: false,
             try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
         };
         let mut encoder =
             video::VideoEncoder::new(WIDTH, HEIGHT, WIDTH, HEIGHT, |_| {}, opts).unwrap();
@@ -334,6 +342,8 @@ mod tests {
             try_nvenc: true,
             try_videotoolbox: false,
             try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
         };
         let mut encoder =
             video::VideoEncoder::new(WIDTH, HEIGHT, WIDTH, HEIGHT, |_| {}, opts).unwrap();

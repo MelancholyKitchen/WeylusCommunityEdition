@@ -12,9 +12,9 @@ pub mod remote_desktop_dbus;
 pub mod testsrc;
 
 #[cfg(target_os = "windows")]
-pub mod captrs_capture;
-#[cfg(target_os = "windows")]
 pub mod win_ctx;
+#[cfg(target_os = "windows")]
+pub mod win_dxgi;
 #[cfg(target_os = "linux")]
 pub mod x11;
 pub trait Recorder {
@@ -125,15 +125,24 @@ pub fn get_capturables(
 
     #[cfg(target_os = "windows")]
     {
-        use crate::capturable::captrs_capture::CaptrsCapturable;
         use crate::capturable::win_ctx::WinCtx;
+        use crate::capturable::win_dxgi::WinDxgiCapturable;
         let winctx = WinCtx::new();
-        for (i, o) in winctx.get_outputs().iter().enumerate() {
-            let captr = CaptrsCapturable::new(
-                i as u8,
-                String::from_utf16_lossy(o.DeviceName.as_ref()),
-                o.DesktopCoordinates,
-                winctx.get_union_rect().clone(),
+        for output in winctx.get_outputs().iter() {
+            let device_name = {
+                let end = output
+                    .desc
+                    .DeviceName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(output.desc.DeviceName.len());
+                String::from_utf16_lossy(&output.desc.DeviceName[..end])
+            };
+            let captr = WinDxgiCapturable::new(
+                output.monitor,
+                device_name,
+                output.desc.DesktopCoordinates,
+                *winctx.get_union_rect(),
             );
             capturables.push(Box::new(captr));
         }

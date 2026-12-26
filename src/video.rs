@@ -16,6 +16,8 @@ extern "C" {
         try_nvenc: c_int,
         try_videotoolbox: c_int,
         try_mediafoundation: c_int,
+        try_qsv: c_int,
+        try_amf: c_int,
     ) -> *mut c_void;
     fn open_video(handle: *mut c_void, err: *mut CError);
     fn destroy_video_encoder(handle: *mut c_void);
@@ -62,6 +64,8 @@ pub struct EncoderOptions {
     pub try_nvenc: bool,
     pub try_videotoolbox: bool,
     pub try_mediafoundation: bool,
+    pub try_qsv: bool,
+    pub try_amf: bool,
 }
 
 pub struct VideoEncoder {
@@ -103,6 +107,8 @@ impl VideoEncoder {
                 options.try_nvenc.into(),
                 options.try_videotoolbox.into(),
                 options.try_mediafoundation.into(),
+                options.try_qsv.into(),
+                options.try_amf.into(),
             )
         };
         video_encoder.handle = handle;
@@ -167,5 +173,82 @@ impl Drop for VideoEncoder {
         if !self.handle.is_null() {
             unsafe { destroy_video_encoder(self.handle) }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    fn software_opts() -> EncoderOptions {
+        EncoderOptions {
+            try_vaapi: false,
+            try_nvenc: false,
+            try_videotoolbox: false,
+            try_mediafoundation: false,
+            try_qsv: false,
+            try_amf: false,
+        }
+    }
+
+    fn run_synthetic_stream(opts: EncoderOptions) -> Vec<u8> {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let out_clone = output.clone();
+        let mut encoder = VideoEncoder::new(320, 180, 320, 180, move |data| {
+            out_clone.lock().unwrap().extend_from_slice(data);
+        }, opts)
+        .expect("video encoder should open");
+        for frame_idx in 0..8u32 {
+            let mut bgra = vec![0u8; 320 * 180 * 4];
+            for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+                let x = (i % 320) as u32;
+                let y = (i / 320) as u32;
+                px[0] = ((x + frame_idx * 7) & 0xff) as u8;
+                px[1] = ((y * 2 + frame_idx * 3) & 0xff) as u8;
+                px[2] = 180;
+                px[3] = 255;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+            encoder.encode(PixelProvider::BGR0(320, 180, &bgra));
+        }
+        drop(encoder);
+        Arc::try_unwrap(output).unwrap().into_inner().unwrap()
+    }
+
+    #[test]
+    fn software_encoder_emits_fragmented_mp4() {
+        let data = run_synthetic_stream(software_opts());
+        assert!(data.windows(4).any(|w| w == b"ftyp"), "missing MP4 ftyp box");
+        assert!(data.len() > 500, "encoded stream unexpectedly small: {}", data.len());
+    }
+
+    #[test]
+    fn nvenc_or_fallback_emits_fragmented_mp4() {
+        let mut opts = software_opts();
+        opts.try_nvenc = true;
+        let data = run_synthetic_stream(opts);
+        assert!(data.windows(4).any(|w| w == b"ftyp"), "missing MP4 ftyp box");
+        assert!(data.len() > 500, "encoded stream unexpectedly small: {}", data.len());
+    }
+
+    #[test]
+    fn qsv_amf_unavailable_falls_back_safely() {
+        let mut opts = software_opts();
+        opts.try_qsv = true;
+        opts.try_amf = true;
+        let data = run_synthetic_stream(opts);
+        assert!(data.windows(4).any(|w| w == b"ftyp"), "missing MP4 ftyp box");
+        assert!(data.len() > 500, "encoded stream unexpectedly small: {}", data.len());
+    }
+
+    #[test]
+    fn mediafoundation_or_fallback_emits_fragmented_mp4() {
+        let mut opts = software_opts();
+        opts.try_mediafoundation = true;
+        let data = run_synthetic_stream(opts);
+        assert!(data.windows(4).any(|w| w == b"ftyp"), "missing MP4 ftyp box");
+        assert!(data.len() > 500, "encoded stream unexpectedly small: {}", data.len());
     }
 }

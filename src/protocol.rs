@@ -192,6 +192,10 @@ pub trait WeylusSender {
     type Error: std::error::Error;
     fn send_message(&mut self, message: MessageOutbound) -> Result<(), Self::Error>;
     fn send_video(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+    /// Number of encoded video fragments queued but not yet written to the transport.
+    fn pending_video_messages(&self) -> usize {
+        0
+    }
 }
 
 pub trait WeylusReceiver: Iterator<Item = Result<MessageInbound, Self::Error>> {

@@ -7,8 +7,10 @@ Upstream remote added: `upstream = https://github.com/H-M-H/Weylus.git`.
 Upstream `master` at audit time: `38a01a8f8e429500c7e9f67fc1c88ca37a4d1e93`.
 
 All seven PRs below were **open and unmerged** at audit time. Their commits were fetched only to
-remote-tracking refs `refs/remotes/upstream-pr/<N>` for inspection. **No upstream PR code has been
-cherry-picked, merged, or applied to this working tree.**
+remote-tracking refs `refs/remotes/upstream-pr/<N>` for inspection. **No upstream PR code had been
+cherry-picked, merged, or applied to this working tree at the Phase 0 audit time.** (Status update: after
+the user's Phase 0 approval, PRs #571–#574, #581, and #582 were integrated onto this branch in later
+Phase 1/2 commits; see `git log` for the recorded integration commits.)
 
 ## Methodology
 

@@ -903,6 +903,56 @@ function frame_rate_stats() {
     setTimeout(() => frame_rate_stats(), 1500);
 }
 
+interface CatchUpDecision {
+    mode: string;
+    playbackRate: number;
+    targetTime: number;
+    backlogMs: number;
+    shouldRestart: boolean;
+}
+
+// Pure decision function for low-latency MSE playback (also unit-tested from Node).
+function evaluateVideoCatchUp(
+    currentTime: number,
+    bufferedEnd: number,
+    readyState: number,
+    aggressive: boolean,
+    queuedSegments: number,
+    nowMs: number,
+    lastSeekMs: number,
+): CatchUpDecision {
+    const backlogSec = (isFinite(currentTime) && isFinite(bufferedEnd))
+        ? Math.max(0, bufferedEnd - currentTime)
+        : 0;
+    const softLimit = aggressive ? 0.08 : 0.30; // 80 ms gentle catch-up target by default
+    const hardLimit = aggressive ? 0.35 : 1.20; // hard live-edge seek threshold
+    let mode = "normal";
+    let rate = 1.0;
+    let target = currentTime;
+    if (backlogSec > hardLimit && (nowMs - lastSeekMs >= 500 || nowMs < lastSeekMs)) {
+        mode = "seek";
+        target = Math.max(currentTime, bufferedEnd - 0.04);
+    } else if (backlogSec > softLimit && readyState >= 2) {
+        mode = "speed";
+        rate = Math.min(2.0, Math.max(1.15, 1.0 + (backlogSec - softLimit) * 3.0));
+    }
+    return {
+        mode,
+        playbackRate: rate,
+        targetTime: target,
+        backlogMs: Math.round(backlogSec * 1000),
+        shouldRestart: queuedSegments > 60 || backlogSec > 2.5,
+    };
+}
+
+let video_stream_stats = {
+    backlog_ms: 0,
+    queued_segments: 0,
+    catchup_seeks: 0,
+    restarts: 0,
+    playback_rate: 1,
+};
+
 function handle_messages(
     webSocket: WebSocket,
     video: HTMLVideoElement,
@@ -910,54 +960,145 @@ function handle_messages(
     onConfigError: Function,
     onCapturableList: Function,
 ) {
-    let mediaSource: MediaSource = null;
+    let mediaSource: any = null;
     let sourceBuffer: SourceBuffer = null;
-    let queue = [];
-    const MAX_BUFFER_LENGTH = 20;  // In seconds
-    function upd_buf() {
-        if (sourceBuffer == null)
+    let queue: any[] = [];
+    let objectUrl: string = null;
+    let streamGen = 0;
+    let lastSeekMs = -100000;
+    let lastRestartMs = -100000;
+    let backlogOut = document.getElementById("buffer_latency") as HTMLOutputElement;
+    const MAX_RETAINED_BEHIND_SEC = 4.0;
+
+    function requestStreamRestart(reason: string) {
+        let now = performance.now();
+        if (now - lastRestartMs < 3000)
             return;
-        if (!sourceBuffer.updating && queue.length > 0 && mediaSource.readyState == "open") {
-            let buffer_length = 0;
-            if (sourceBuffer.buffered.length) {
-                // Assume only one time range...
-                buffer_length = sourceBuffer.buffered.end(0) - sourceBuffer.buffered.start(0);
-            }
-            if (buffer_length > MAX_BUFFER_LENGTH) {
-                sourceBuffer.remove(0, sourceBuffer.buffered.end(0) - MAX_BUFFER_LENGTH / 2);
-                // This will trigger updateend when finished
-            } else {
-                try {
-                    sourceBuffer.appendBuffer(queue.shift());
-                } catch (err) {
-                    log(LogLevel.DEBUG, "Error appending to sourceBuffer:" + err);
-                    // Drop everything, and try to pick up the stream again
-                    if (sourceBuffer.updating)
-                        sourceBuffer.abort();
-                    sourceBuffer.remove(0, Infinity);
+        lastRestartMs = now;
+        queue = [];
+        video_stream_stats.restarts += 1;
+        log(LogLevel.WARN, "Restarting video stream to recover low-latency playback: " + reason);
+        if (webSocket.readyState == WebSocket.OPEN)
+            webSocket.send('"RestartVideo"');
+    }
+
+    function upd_buf() {
+        if (sourceBuffer == null || mediaSource == null)
+            return;
+        if (mediaSource.readyState != "open" || sourceBuffer.updating)
+            return;
+
+        // Prune old ranges safely behind the playhead (one async remove per update cycle).
+        let cutoff = video.currentTime - MAX_RETAINED_BEHIND_SEC;
+        if (cutoff > 0 && sourceBuffer.buffered.length > 0) {
+            for (let i = 0; i < sourceBuffer.buffered.length; i++) {
+                let start = sourceBuffer.buffered.start(i);
+                let end = sourceBuffer.buffered.end(i);
+                let removeEnd = Math.min(end, cutoff);
+                if (start < removeEnd - 0.05) {
+                    try {
+                        sourceBuffer.remove(start, removeEnd);
+                        return;
+                    } catch (_) {
+                        break;
+                    }
                 }
             }
         }
+
+        if (queue.length > 0) {
+            try {
+                sourceBuffer.appendBuffer(queue.shift());
+            } catch (err) {
+                log(LogLevel.DEBUG, "Error appending to sourceBuffer: " + err);
+                requestStreamRestart("appendBuffer failed");
+            }
+        }
     }
+
+    function start_new_stream() {
+        streamGen += 1;
+        let gen = streamGen;
+        queue = [];
+        sourceBuffer = null;
+        if (mediaSource != null && mediaSource.readyState == "open") {
+            try { mediaSource.endOfStream(); } catch (_) { }
+        }
+        let MS = window.ManagedMediaSource ? window.ManagedMediaSource : window.MediaSource;
+        let nextSource = new MS();
+        mediaSource = nextSource;
+        let nextUrl = URL.createObjectURL(nextSource);
+        let prevUrl = objectUrl;
+        objectUrl = nextUrl;
+        video.src = nextUrl;
+        if (prevUrl != null)
+            URL.revokeObjectURL(prevUrl);
+
+        nextSource.addEventListener("sourceopen", (_) => {
+            if (gen != streamGen || mediaSource != nextSource || nextSource.readyState != "open")
+                return;
+            let mimeType = 'video/mp4; codecs="avc1.4D403D"';
+            if (!MS.isTypeSupported(mimeType))
+                mimeType = "video/mp4";
+            try {
+                sourceBuffer = nextSource.addSourceBuffer(mimeType);
+            } catch (err) {
+                requestStreamRestart("addSourceBuffer failed: " + err);
+                return;
+            }
+            sourceBuffer.addEventListener("updateend", upd_buf);
+            sourceBuffer.addEventListener("error", () => requestStreamRestart("SourceBuffer error"));
+            upd_buf();
+        });
+    }
+
+    // Periodic backlog controller: catches latency growth even when no new packets arrive.
+    let catchupTimer = window.setInterval(() => {
+        if (sourceBuffer == null || mediaSource == null || mediaSource.readyState != "open")
+            return;
+        if (video.paused || document.hidden)
+            return;
+        let ranges = sourceBuffer.buffered;
+        if (ranges.length == 0)
+            return;
+        let bufferedEnd = ranges.end(ranges.length - 1);
+        let now = performance.now();
+        let aggressive = settings ? settings.check_aggressive_seek.checked : true;
+        let decision = evaluateVideoCatchUp(
+            video.currentTime,
+            bufferedEnd,
+            video.readyState,
+            aggressive,
+            queue.length,
+            now,
+            lastSeekMs,
+        );
+        video_stream_stats.backlog_ms = decision.backlogMs;
+        video_stream_stats.queued_segments = queue.length;
+        video_stream_stats.playback_rate = decision.playbackRate;
+        if (backlogOut != null)
+            backlogOut.value = decision.backlogMs + " ms";
+
+        if (!sourceBuffer.updating) {
+            if (decision.mode == "seek" && isFinite(decision.targetTime)) {
+                video.currentTime = decision.targetTime;
+                lastSeekMs = now;
+                video_stream_stats.catchup_seeks += 1;
+            } else if (video.playbackRate != decision.playbackRate) {
+                video.playbackRate = decision.playbackRate;
+            }
+        }
+        if (decision.shouldRestart)
+            requestStreamRestart("backlog threshold exceeded");
+    }, 100);
+    window.addEventListener("unload", () => window.clearInterval(catchupTimer), { once: true });
+
     webSocket.onmessage = (event: MessageEvent) => {
         if (typeof event.data == "string") {
             let msg = JSON.parse(event.data);
             if (typeof msg == "string") {
                 if (msg == "NewVideo") {
-                    let MS = window.ManagedMediaSource ? window.ManagedMediaSource : window.MediaSource;
-                    mediaSource = new MS();
-                    sourceBuffer = null;
-                    video.src = URL.createObjectURL(mediaSource);
-                    mediaSource.addEventListener("sourceopen", (_) => {
-                        let mimeType = 'video/mp4; codecs="avc1.4D403D"';
-                        if (!MS.isTypeSupported(mimeType))
-                            mimeType = "video/mp4";
-                        sourceBuffer = mediaSource.addSourceBuffer(mimeType);
-                        sourceBuffer.addEventListener("updateend", upd_buf);
-                        // try to recover from errors by restarting the video
-                        if (sourceBuffer.onerror)
-                            sourceBuffer.onerror = () => settings.send_server_config();
-                    })
+                    start_new_stream();
                 } else if (msg == "ConfigOk") {
                     onConfigOk();
                 }
@@ -965,7 +1106,7 @@ function handle_messages(
                 if ("CapturableList" in msg)
                     onCapturableList(msg["CapturableList"]);
                 else if ("Error" in msg)
-                    alert(msg["Error"]);
+                    log(LogLevel.WARN, String(msg["Error"]));
                 else if ("ConfigError" in msg) {
                     onConfigError(msg["ConfigError"]);
                 } else if ("CustomInputAreas" in msg) {
@@ -978,24 +1119,12 @@ function handle_messages(
             return;
         }
 
-        // not a string -> got a video frame
+        // Video fragment: append in order (H.264 reference chain stays intact).
         queue.push(event.data);
+        if (queue.length > 60)
+            requestStreamRestart("pending MSE append queue too large");
         upd_buf();
         frame_count += 1;
-
-        // only seek if there is data available, some browsers choke otherwise
-        if (video.seekable.length > 0) {
-            let seek_time = video.seekable.end(video.seekable.length - 1);
-            if (video.readyState >= (settings.check_aggressive_seek.checked ? 3 : 4)
-                // but make sure to catch up if the video is more than 3 seconds behind
-                || seek_time - video.currentTime > 3) {
-                if (isFinite(seek_time))
-                    video.currentTime = seek_time;
-                else
-                    log(LogLevel.WARN, "Failed to seek to end of video.")
-            }
-
-        }
     }
 }
 

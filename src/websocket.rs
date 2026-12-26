@@ -3,11 +3,12 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{spawn, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::channel;
-use tracing::{debug, error, trace, warn};
+use tracing::{error, trace, warn};
 
 use crate::capturable::{get_capturables, Capturable, Recorder};
 use crate::input::device::{InputDevice, InputDeviceType};
@@ -19,6 +20,7 @@ use crate::protocol::{
 use crate::cerror::CErrorCode;
 use crate::video::{EncoderOptions, VideoEncoder};
 
+#[derive(Clone)]
 struct VideoConfig {
     capturable: Box<dyn Capturable>,
     capture_cursor: bool,
@@ -300,17 +302,40 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
     }
 }
 
-/// On Windows a capture "Timeout" error only means nothing changed on screen since the last
-/// frame - expected on an idle desktop, not worth a warning. Elsewhere every capture error keeps
-/// the level it already had.
 #[cfg(target_os = "windows")]
-fn is_capture_timeout(err: &str) -> bool {
-    err.contains("Timeout")
+fn is_capture_timeout(err: &(dyn std::error::Error + 'static)) -> bool {
+    crate::capturable::win_dxgi::is_dxgi_timeout_error(err)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn is_capture_timeout(_err: &str) -> bool {
+fn is_capture_timeout(_err: &(dyn std::error::Error + 'static)) -> bool {
     false
+}
+
+fn frame_interval(rate: f64) -> Duration {
+    if !rate.is_finite() || rate <= 0.0 {
+        Duration::from_secs(3600)
+    } else {
+        Duration::from_secs_f64(1.0 / rate).clamp(Duration::from_millis(1), Duration::from_secs(3600))
+    }
+}
+
+fn advance_deadline(next: &mut Instant, interval: Duration) {
+    if interval >= Duration::from_secs(3600) {
+        *next = Instant::now() + interval;
+        return;
+    }
+    let now = Instant::now();
+    if *next <= now {
+        let mut steps = 0u32;
+        while *next <= now && steps < 8 {
+            *next += interval;
+            steps += 1;
+        }
+        if *next <= now {
+            *next = now + interval;
+        }
+    }
 }
 
 fn handle_video<S: WeylusSender + Clone + 'static>(
@@ -318,109 +343,145 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
     mut sender: S,
     encoder_options: EncoderOptions,
 ) {
-    const EFFECTIVE_INIFINITY: Duration = Duration::from_secs(3600 * 24 * 365 * 200);
+    const EFFECTIVE_INFINITY: Duration = Duration::from_secs(3600 * 24 * 365 * 200);
+    const MAX_PENDING_VIDEO_MESSAGES: usize = 3;
 
     let mut recorder: Option<Box<dyn Recorder>> = None;
     let mut video_encoder: Option<Box<VideoEncoder>> = None;
+    let mut active_config: Option<VideoConfig> = None;
+    let mut next_capture_retry = Instant::now();
+    let mut consecutive_capture_errors = 0u32;
 
     let mut max_width = 1920;
     let mut max_height = 1080;
-    let mut frame_duration = EFFECTIVE_INIFINITY;
-    let mut last_frame = Instant::now();
+    let mut frame_duration = frame_interval(30.0);
+    let mut next_frame_at = Instant::now();
     let mut paused = false;
 
     loop {
-        let now = Instant::now();
-        let elapsed = now - last_frame;
-        let frames_passed = (elapsed.as_secs_f64() / frame_duration.as_secs_f64()) as u32;
-        let next_frame = last_frame + (frames_passed + 1) * frame_duration;
-        let timeout = next_frame - now;
-        last_frame = next_frame;
+        let wait_timeout = if paused {
+            EFFECTIVE_INFINITY
+        } else {
+            next_frame_at.saturating_duration_since(Instant::now())
+        };
 
-        if frames_passed > 0 {
-            trace!("Dropped {frames_passed} frame(s)!");
-        }
-
-        match receiver.recv_timeout(if paused { EFFECTIVE_INIFINITY } else { timeout }) {
+        match receiver.recv_timeout(wait_timeout) {
             Ok(VideoCommands::Start(config)) => {
-                #[allow(unused_assignments)]
-                {
-                    // gstpipewire can not handle setting a pipeline's state to Null after another
-                    // pipeline has been created and its state has been set to Play.
-                    // This line makes sure that there always is only a single recorder and thus
-                    // single pipeline in this thread by forcing rust to call the destructor of the
-                    // current pipeline here, right before creating a new pipeline.
-                    // See: https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/986
-                    //
-                    // This shouldn't affect other Recorder trait objects.
-                    recorder = None;
-                }
+                // Drop old recorder before creating a new one (required by PipeWire and DXGI).
+                recorder = None;
+                max_width = config.max_width.max(2);
+                max_height = config.max_height.max(2);
+                frame_duration = frame_interval(config.frame_rate);
+                next_frame_at = Instant::now() + frame_duration;
+                active_config = Some(config.clone());
+
                 match config.capturable.recorder(config.capture_cursor) {
                     Ok(r) => {
                         recorder = Some(r);
-                        max_width = config.max_width;
-                        max_height = config.max_height;
+                        consecutive_capture_errors = 0;
                         send_message(&mut sender, MessageOutbound::ConfigOk);
                     }
                     Err(err) => {
-                        warn!("Failed to init screen cast: {}!", err);
+                        warn!("Failed to init screen cast (will retry automatically): {}", err);
+                        next_capture_retry = Instant::now() + Duration::from_millis(1000);
                         send_message(
                             &mut sender,
-                            MessageOutbound::Error("Failed to init screen cast!".into()),
-                        )
+                            MessageOutbound::Error(
+                                "Failed to init screen cast; retrying in background.".into(),
+                            ),
+                        );
                     }
                 }
-                last_frame = Instant::now();
-
-                // The Duration type can not handle infinity, if the frame rate is set to 0 we just
-                // set the duration between two frames to a very long one, which is effectively
-                // infinity.
-                let d = 1.0 / config.frame_rate;
-                frame_duration = if d.is_finite() {
-                    Duration::from_secs_f64(d)
-                } else {
-                    EFFECTIVE_INIFINITY
-                };
-                frame_duration = frame_duration.min(EFFECTIVE_INIFINITY);
             }
             Ok(VideoCommands::Pause) => {
                 paused = true;
             }
             Ok(VideoCommands::Resume) => {
                 paused = false;
+                next_frame_at = Instant::now();
             }
             Ok(VideoCommands::Restart) => {
                 video_encoder = None;
             }
             Err(RecvTimeoutError::Timeout) => {
-                if recorder.is_none() {
-                    warn!("Screen capture not initalized, can not send video frame!");
+                if paused {
                     continue;
                 }
-                let pixel_data = recorder.as_mut().unwrap().capture();
-                if let Err(err) = pixel_data {
-                    let err = err.to_string();
-                    if is_capture_timeout(&err) {
-                        debug!("Error capturing screen: {}", err);
-                    } else {
-                        warn!("Error capturing screen: {}", err);
+                advance_deadline(&mut next_frame_at, frame_duration);
+                if frame_duration >= Duration::from_secs(3600) {
+                    continue;
+                }
+
+                // Congestion control before encoding: drop source frames, never encoded P-frames,
+                // so the H.264 reference chain stays intact while latency does not accumulate.
+                if sender.pending_video_messages() > MAX_PENDING_VIDEO_MESSAGES {
+                    trace!(
+                        "Skipping source frame due to network backlog ({} pending)",
+                        sender.pending_video_messages()
+                    );
+                    continue;
+                }
+
+                if recorder.is_none() {
+                    if let Some(cfg) = active_config.clone() {
+                        if Instant::now() >= next_capture_retry {
+                            match cfg.capturable.recorder(cfg.capture_cursor) {
+                                Ok(r) => {
+                                    recorder = Some(r);
+                                    consecutive_capture_errors = 0;
+                                    send_message(&mut sender, MessageOutbound::ConfigOk);
+                                }
+                                Err(err) => {
+                                    next_capture_retry =
+                                        Instant::now() + Duration::from_millis(2000);
+                                    warn!("Retrying screen cast init failed: {}", err);
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
-                let pixel_data = pixel_data.unwrap();
+
+                let pixel_data = match recorder.as_mut().unwrap().capture() {
+                    Ok(data) => {
+                        consecutive_capture_errors = 0;
+                        data
+                    }
+                    Err(err) => {
+                        if is_capture_timeout(err.as_ref()) {
+                            trace!("Capture timeout (idle screen): {}", err);
+                        } else {
+                            consecutive_capture_errors += 1;
+                            if consecutive_capture_errors <= 3 || consecutive_capture_errors % 30 == 0
+                            {
+                                warn!("Error capturing screen: {}", err);
+                            }
+                            if consecutive_capture_errors >= 8 {
+                                warn!("Resetting capture recorder after repeated errors");
+                                recorder = None;
+                                consecutive_capture_errors = 0;
+                                next_capture_retry = Instant::now() + Duration::from_millis(500);
+                            }
+                        }
+                        continue;
+                    }
+                };
                 let (width_in, height_in) = pixel_data.size();
+                if width_in == 0 || height_in == 0 {
+                    continue;
+                }
                 let scale =
                     (max_width as f64 / width_in as f64).min(max_height as f64 / height_in as f64);
                 // limit video to 4K
                 let scale_max = (3840.0 / width_in as f64).min(2160.0 / height_in as f64);
-                let scale = scale.min(scale_max);
+                let scale = scale.min(scale_max).min(1.0);
                 let mut width_out = width_in;
                 let mut height_out = height_in;
                 if scale < 1.0 {
-                    width_out = (width_out as f64 * scale) as usize;
-                    height_out = (height_out as f64 * scale) as usize;
+                    width_out = ((width_out as f64 * scale) as usize) & !1;
+                    height_out = ((height_out as f64 * scale) as usize) & !1;
                 }
-                // video encoder is not setup or setup for encoding the wrong size: restart it
+
                 if video_encoder.is_none()
                     || !video_encoder
                         .as_ref()
@@ -444,7 +505,8 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
                     match res {
                         Ok(r) => video_encoder = Some(r),
                         Err(e) => {
-                            warn!("{}", e);
+                            warn!("Failed to create video encoder: {}", e);
+                            video_encoder = None;
                             continue;
                         }
                     };
@@ -485,6 +547,7 @@ unsafe impl Send for WsMessage {}
 #[derive(Clone)]
 pub struct WsWeylusSender {
     sender: tokio::sync::mpsc::Sender<WsMessage>,
+    pending_video: Arc<AtomicUsize>,
 }
 
 impl WeylusSender for WsWeylusSender {
@@ -496,7 +559,18 @@ impl WeylusSender for WsWeylusSender {
     }
 
     fn send_video(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.sender.blocking_send(WsMessage::Video(bytes.to_vec()))
+        self.pending_video.fetch_add(1, Ordering::Relaxed);
+        match self.sender.blocking_send(WsMessage::Video(bytes.to_vec())) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.pending_video.fetch_sub(1, Ordering::Relaxed);
+                Err(err)
+            }
+        }
+    }
+
+    fn pending_video_messages(&self) -> usize {
+        self.pending_video.load(Ordering::Relaxed)
     }
 }
 
@@ -510,6 +584,8 @@ pub fn weylus_websocket_channel(
 
     let (sender_inbound, receiver_inbound) = channel::<MessageInbound>(32);
     let (sender_outbound, mut receiver_outbound) = channel::<WsMessage>(32);
+    let pending_video = Arc::new(AtomicUsize::new(0));
+    let pending_video_writer = pending_video.clone();
 
     {
         let sender_outbound = sender_outbound.clone();
@@ -568,7 +644,9 @@ pub fn weylus_websocket_channel(
                     }
                 }
                 WsMessage::Video(data) => {
-                    if let Err(err) = tx.write_frame(Frame::binary(data.into())).await {
+                    let write_result = tx.write_frame(Frame::binary(data.into())).await;
+                    pending_video_writer.fetch_sub(1, Ordering::Relaxed);
+                    if let Err(err) = write_result {
                         if let WebSocketError::ConnectionClosed = err {
                             break;
                         }
@@ -592,6 +670,7 @@ pub fn weylus_websocket_channel(
     (
         WsWeylusSender {
             sender: sender_outbound,
+            pending_video,
         },
         WsWeylusReceiver {
             recv: receiver_inbound,

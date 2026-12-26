@@ -73,6 +73,8 @@ typedef struct VideoContext
 	int try_nvenc;
 	int try_videotoolbox;
 	int try_mediafoundation;
+	int try_qsv;
+	int try_amf;
 } VideoContext;
 
 // this is a rust function and lives in src/video.rs
@@ -137,13 +139,29 @@ void set_codec_params(VideoContext* ctx)
 	ctx->c->width = ctx->width_out;
 	ctx->c->height = ctx->height_out;
 	ctx->c->time_base = TIME_BASE;
-	ctx->c->framerate = (AVRational){0, 1};
+	// Media Foundation rejects framerate 0/1 when setting MF_MT_AVG_FRAME_RATE.
+	if (ctx->c->framerate.num <= 0 || ctx->c->framerate.den <= 0)
+		ctx->c->framerate = (AVRational){30, 1};
 
-	ctx->c->gop_size = 12;
-	// no B-frames to reduce latency
+	ctx->c->gop_size = 30;
+	// no B-frames and no low-level reordering delay
 	ctx->c->max_b_frames = 0;
+	ctx->c->flags |= AV_CODEC_FLAG_LOW_DELAY;
 	if (ctx->oc->oformat->flags & AVFMT_GLOBALHEADER)
 		ctx->c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+}
+
+// Resolution-scaled low-latency bitrate ceiling with a small quarter-second VBV buffer.
+static void set_hw_bitrate(VideoContext* ctx)
+{
+	int64_t target = (int64_t)ctx->width_out * (int64_t)ctx->height_out * 4;
+	if (target < 3000000)
+		target = 3000000;
+	if (target > 25000000)
+		target = 25000000;
+	ctx->c->bit_rate = target;
+	ctx->c->rc_max_rate = target;
+	ctx->c->rc_buffer_size = (int)(target / 4);
 }
 
 void destroy_scale_ctx(ScaleContext* ctx)
@@ -597,12 +615,13 @@ void open_video(VideoContext* ctx, Error* err)
 					av_opt_set(ctx->c->priv_data, "scenario", "display_remoting", 0);
 					av_opt_set(ctx->c->priv_data, "quality", "100", 0);
 					set_codec_params(ctx);
+					set_hw_bitrate(ctx);
 					int ret = avcodec_open2(ctx->c, codec, NULL);
 					if (ret == 0)
 						using_hw = 1;
 					else
 					{
-						log_debug("Could not open codec: %s!", av_err2str(ret));
+						log_warn("Could not open h264_mf, trying fallback: %s!", av_err2str(ret));
 						avcodec_free_context(&ctx->c);
 						destroy_scalers(&ctx->scalers);
 					}
@@ -648,28 +667,131 @@ void open_video(VideoContext* ctx, Error* err)
 					av_opt_set(ctx->c->priv_data, "zerolatency", "1", 0);
 					av_opt_set(ctx->c->priv_data, "tune", "ull", 0);
 					av_opt_set(ctx->c->priv_data, "rc", "cbr", 0);
-					av_opt_set(ctx->c->priv_data, "cq", "21", 0);
 					av_opt_set(ctx->c->priv_data, "delay", "0", 0);
+					av_opt_set(ctx->c->priv_data, "rc-lookahead", "0", 0);
+					av_opt_set(ctx->c->priv_data, "multipass", "disabled", 0);
 					set_codec_params(ctx);
+					set_hw_bitrate(ctx);
 
 					int ret = avcodec_open2(ctx->c, codec, NULL);
 					if (ret == 0)
 						using_hw = 1;
 					else
 					{
-						log_debug("Could not open codec: %s!", av_err2str(ret));
+						log_warn("Could not open h264_nvenc, trying fallback: %s!", av_err2str(ret));
 						avcodec_free_context(&ctx->c);
 						destroy_scalers(&ctx->scalers);
 					}
 				}
 			}
 			else
-				log_debug("Could not allocate video codec context for 'h264_nvenc'!");
+				log_warn("Could not allocate video codec context for 'h264_nvenc'!");
 		}
 		else
-			log_debug("Codec 'h264_nvenc' not found!");
+			log_warn("Codec 'h264_nvenc' not found!");
 	}
 #endif
+
+	// Intel Quick Sync Video from host-memory NV12 (async_depth=1 avoids the default 4-frame pipeline delay).
+	if (ctx->try_qsv && !using_hw)
+	{
+		codec = avcodec_find_encoder_by_name("h264_qsv");
+		if (codec)
+		{
+			ctx->c = avcodec_alloc_context3(codec);
+			if (ctx->c)
+			{
+				Error qsv_err = {0};
+				init_scalers(
+					&ctx->scalers,
+					ctx->width_in,
+					ctx->height_in,
+					ctx->width_out,
+					ctx->height_out,
+					AV_PIX_FMT_NV12,
+					AV_PIX_FMT_NV12,
+					NULL,
+					&qsv_err);
+				if (qsv_err.code)
+				{
+					log_warn("Failed to initialize QSV scaler: %s", qsv_err.error_str);
+					avcodec_free_context(&ctx->c);
+				}
+				else
+				{
+					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
+					av_opt_set(ctx->c->priv_data, "preset", "veryfast", 0);
+					av_opt_set(ctx->c->priv_data, "async_depth", "1", 0);
+					av_opt_set(ctx->c->priv_data, "low_delay_brc", "1", 0);
+					av_opt_set(ctx->c->priv_data, "look_ahead", "0", 0);
+					av_opt_set(ctx->c->priv_data, "p_strategy", "0", 0);
+					set_codec_params(ctx);
+					set_hw_bitrate(ctx);
+					int qsv_ret = avcodec_open2(ctx->c, codec, NULL);
+					if (qsv_ret == 0)
+						using_hw = 1;
+					else
+					{
+						log_warn("Could not open h264_qsv, trying fallback: %s", av_err2str(qsv_ret));
+						avcodec_free_context(&ctx->c);
+						destroy_scalers(&ctx->scalers);
+					}
+				}
+			}
+		}
+		else
+			log_warn("Codec 'h264_qsv' not available in this FFmpeg build");
+	}
+
+	// AMD AMF from host-memory NV12.
+	if (ctx->try_amf && !using_hw)
+	{
+		codec = avcodec_find_encoder_by_name("h264_amf");
+		if (codec)
+		{
+			ctx->c = avcodec_alloc_context3(codec);
+			if (ctx->c)
+			{
+				Error amf_err = {0};
+				init_scalers(
+					&ctx->scalers,
+					ctx->width_in,
+					ctx->height_in,
+					ctx->width_out,
+					ctx->height_out,
+					AV_PIX_FMT_NV12,
+					AV_PIX_FMT_NV12,
+					NULL,
+					&amf_err);
+				if (amf_err.code)
+				{
+					log_warn("Failed to initialize AMF scaler: %s", amf_err.error_str);
+					avcodec_free_context(&ctx->c);
+				}
+				else
+				{
+					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
+					av_opt_set(ctx->c->priv_data, "usage", "ultralowlatency", 0);
+					av_opt_set(ctx->c->priv_data, "async_depth", "1", 0);
+					av_opt_set(ctx->c->priv_data, "bf", "0", 0);
+					av_opt_set(ctx->c->priv_data, "pa_lookahead_buffer_depth", "0", 0);
+					set_codec_params(ctx);
+					set_hw_bitrate(ctx);
+					int amf_ret = avcodec_open2(ctx->c, codec, NULL);
+					if (amf_ret == 0)
+						using_hw = 1;
+					else
+					{
+						log_warn("Could not open h264_amf, trying fallback: %s", av_err2str(amf_ret));
+						avcodec_free_context(&ctx->c);
+						destroy_scalers(&ctx->scalers);
+					}
+				}
+			}
+		}
+		else
+			log_warn("Codec 'h264_amf' not available in this FFmpeg build");
+	}
 
 #ifdef HAS_VIDEOTOOLBOX
 	if (ctx->try_videotoolbox && !using_hw)
@@ -855,6 +977,7 @@ void encode_video_frame(VideoContext* ctx, int millis, Error* err)
 
 		// new fragment on every frame for lowest latency
 		av_write_frame(ctx->oc, NULL);
+		avio_flush(ctx->oc->pb);
 	}
 }
 
@@ -867,7 +990,9 @@ VideoContext* init_video_encoder(
 	int try_vaapi,
 	int try_nvenc,
 	int try_videotoolbox,
-	int try_mediafoundation)
+	int try_mediafoundation,
+	int try_qsv,
+	int try_amf)
 {
 	VideoContext* ctx = malloc(sizeof(VideoContext));
 	ctx->rust_ctx = rust_ctx;
@@ -882,6 +1007,8 @@ VideoContext* init_video_encoder(
 	ctx->try_nvenc = try_nvenc;
 	ctx->try_videotoolbox = try_videotoolbox;
 	ctx->try_mediafoundation = try_mediafoundation;
+	ctx->try_qsv = try_qsv;
+	ctx->try_amf = try_amf;
 	ctx->hw_device_ctx = NULL;
 
 	// make sure all scalers are zero initialized so that destroy can always be called

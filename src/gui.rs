@@ -143,6 +143,28 @@ pub fn run(config: &Config, log_receiver: mpsc::Receiver<String>) {
         check_nvenc.hide();
     }
 
+    #[cfg(target_os = "windows")]
+    let mut check_qsv = CheckButton::default()
+        .with_size(60, height)
+        .right_of(&check_nvenc, padding)
+        .with_label("QSV");
+    #[cfg(target_os = "windows")]
+    {
+        check_qsv.set_tooltip("Try Intel Quick Sync Video hardware H.264 encoding.");
+        check_qsv.set_checked(config.try_qsv);
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut check_amf = CheckButton::default()
+        .with_size(60, height)
+        .right_of(&check_qsv, padding)
+        .with_label("AMF");
+    #[cfg(target_os = "windows")]
+    {
+        check_amf.set_tooltip("Try AMD AMF hardware H.264 encoding.");
+        check_amf.set_checked(config.try_amf);
+    }
+
     let mut but_toggle = Button::default()
         .with_size(width, height)
         .below_of(&check_native_hw_accel, 2 * padding)
@@ -241,6 +263,8 @@ pub fn run(config: &Config, log_receiver: mpsc::Receiver<String>) {
                     #[cfg(target_os = "windows")]
                     {
                         config.try_mediafoundation = check_native_hw_accel.is_checked();
+                        config.try_qsv = check_qsv.is_checked();
+                        config.try_amf = check_amf.is_checked();
                     }
                 }
                 if !weylus.start(&config, |message| match message {

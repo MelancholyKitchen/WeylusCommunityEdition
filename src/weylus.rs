@@ -45,6 +45,16 @@ impl Weylus {
             try_mediafoundation: config.try_mediafoundation,
             #[cfg(not(target_os = "windows"))]
             try_mediafoundation: false,
+
+            #[cfg(target_os = "windows")]
+            try_qsv: config.try_qsv,
+            #[cfg(not(target_os = "windows"))]
+            try_qsv: false,
+
+            #[cfg(target_os = "windows")]
+            try_amf: config.try_amf,
+            #[cfg(not(target_os = "windows"))]
+            try_amf: false,
         };
 
         let (sender_ui, mut receiver_ui) = tokio::sync::mpsc::channel(100);

@@ -101,6 +101,14 @@ pub struct Config {
     )]
     #[serde(default)]
     pub try_mediafoundation: bool,
+    #[cfg(target_os = "windows")]
+    #[arg(long, help = "Try to use Intel Quick Sync Video (QSV) to encode the video.")]
+    #[serde(default)]
+    pub try_qsv: bool,
+    #[cfg(target_os = "windows")]
+    #[arg(long, help = "Try to use AMD AMF to encode the video via GPU.")]
+    #[serde(default)]
+    pub try_amf: bool,
     #[arg(long, help = "Start Weylus server immediately on program start.")]
     #[serde(default)]
     pub auto_start: bool,
