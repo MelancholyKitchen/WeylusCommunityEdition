@@ -87,6 +87,22 @@ All parameters are optional and combinable:
 | `-SkipSmokeTest` | Skip running the staged executable. |
 | `-RunTests` | Also run `cargo test --locked --features ffmpeg-system` after `cargo build`. |
 
+### Runtime capture and encoder options (Phase 1 / Phase 2)
+
+- Windows capture uses the native per-monitor DXGI Desktop Duplication module (`win_dxgi.rs`), matching
+  outputs across adapters by `HMONITOR` and reusing a staging texture. Idle desktop `Timeout` is treated
+  as normal and never rebuilt blindly; mode/access loss triggers bounded retry recovery.
+- Windows encoder CLI flags (all opt-in, existing flags unchanged): `--try-nvenc` (NVENC system-memory
+  NV12, p1 / ull / zerolatency / CBR VBV bounds), `--try-mediafoundation` (low-delay MF with fixed frame
+  rate metadata), and newly added `--try-qsv` / `--try-amf` (low-delay QSV/AMF with automatic fallback
+  to `libx264` if hardware/runtime is unavailable). In the GUI these appear as NVENC, QSV, AMF checkboxes
+  alongside MediaFoundation.
+- Safari playback automatically catches up playback rate once buffer backlog exceeds 80 ms and seeks
+  toward the live edge above 350 ms (aggressive seeking enabled). The settings page shows live backlog ms.
+- Pen input runs under Per-Monitor V2 DPI awareness in physical virtual-screen coordinates, applies
+  coalesced pointer samples, supports selectable pressure curves (`linear`, `soft`, `firm`, `custom` gamma)
+  and pen-priority palm rejection.
+
 ## 4. Why Cargo's target directory defaults outside the repository
 
 Some Windows endpoint security / anti-ransomware products intercept process-spawn and file operations

@@ -116,6 +116,9 @@ class Settings {
     scale_video_input: HTMLInputElement;
     scale_video_output: HTMLOutputElement;
     range_min_pressure: HTMLInputElement;
+    pressure_curve_input: HTMLSelectElement;
+    pressure_gamma_input: HTMLInputElement;
+    pressure_gamma_output: HTMLOutputElement;
     check_aggressive_seek: HTMLInputElement;
     client_name_input: HTMLInputElement;
     visible: boolean;
@@ -133,6 +136,14 @@ class Settings {
         this.scale_video_input = document.getElementById("scale_video") as HTMLInputElement;
         this.scale_video_output = this.scale_video_input.nextElementSibling as HTMLOutputElement;
         this.range_min_pressure = document.getElementById("min_pressure") as HTMLInputElement;
+        this.pressure_curve_input = document.getElementById("pressure_curve") as HTMLSelectElement;
+        this.pressure_gamma_input = document.getElementById("pressure_gamma") as HTMLInputElement;
+        this.pressure_gamma_output = this.pressure_gamma_input.nextElementSibling as HTMLOutputElement;
+        this.pressure_gamma_input.oninput = () => {
+            this.pressure_gamma_output.value = Number(this.pressure_gamma_input.value).toFixed(2);
+            this.save_settings();
+        };
+        this.pressure_curve_input.onchange = () => this.save_settings();
         this.client_name_input = document.getElementById("client_name") as HTMLInputElement;
         this.frame_rate_input.oninput = () => {
             this.frame_rate_output.value = Math.round(frame_rate_scale(this.frame_rate_input.valueAsNumber)).toString();
@@ -156,6 +167,7 @@ class Settings {
         this.load_settings();
 
         // event handling
+        this.checks.get("pen_palm_rejection").onchange = () => this.save_settings();
 
         // client only
         handle.onclick = () => { this.toggle() };
@@ -203,9 +215,9 @@ class Settings {
             }
         }
 
+        // PointerHandler reads enabled pointer types dynamically; no handler rebuild needed.
         let upd_pointer = () => {
             this.save_settings();
-            new PointerHandler(this.webSocket);
         }
         this.checks.get("enable_mouse").onchange = upd_pointer;
         this.checks.get("enable_stylus").onchange = upd_pointer;
@@ -261,6 +273,8 @@ class Settings {
         settings["frame_rate"] = frame_rate_scale(this.frame_rate_input.valueAsNumber).toString();
         settings["scale_video"] = this.scale_video_input.value;
         settings["min_pressure"] = this.range_min_pressure.value;
+        settings["pressure_curve"] = this.pressure_curve_input.value;
+        settings["pressure_gamma"] = this.pressure_gamma_input.value;
         settings["custom_input_areas"] = this.custom_input_areas;
         settings["client_name"] = this.client_name_input.value;
         localStorage.setItem("settings", JSON.stringify(settings));
@@ -295,8 +309,15 @@ class Settings {
             this.scale_video_output.value = w + "x" + h;
 
             let min_pressure = settings["min_pressure"];
-            if (min_pressure)
+            if (min_pressure !== undefined)
                 this.range_min_pressure.value = min_pressure;
+            let curve = settings["pressure_curve"];
+            if (typeof curve === "string" && ["linear", "soft", "firm", "custom"].includes(curve))
+                this.pressure_curve_input.value = curve;
+            let gamma = Number(settings["pressure_gamma"]);
+            if (isFinite(gamma) && gamma >= 0.3 && gamma <= 3)
+                this.pressure_gamma_input.value = String(gamma);
+            this.pressure_gamma_output.value = Number(this.pressure_gamma_input.value).toFixed(2);
 
             this.custom_input_areas = settings["custom_input_areas"];
 
@@ -403,6 +424,71 @@ let settings: Settings;
 let debug_overlay: HTMLElement;
 let last_pointer_data: Object;
 
+function pressureGammaForCurve(curve: string, customGamma: number): number {
+    switch (curve) {
+        case "soft":
+            return 1.5;
+        case "firm":
+            return 0.65;
+        case "custom":
+            return (isFinite(customGamma) && customGamma >= 0.3 && customGamma <= 3) ? customGamma : 1.0;
+        default:
+            return 1.0;
+    }
+}
+
+// Pure pressure curve mapper; hover/zero-contact pressure stays zero rather than inheriting min floor.
+function mapPressureCurve(rawPressure: number, curve: string, customGamma: number, minPressure: number, inContact: boolean): number {
+    let raw = isFinite(rawPressure) ? Math.min(1, Math.max(0, rawPressure)) : 0;
+    if (!inContact || raw <= 0)
+        return 0;
+    let gamma = pressureGammaForCurve(curve, customGamma);
+    let mapped = Math.pow(raw, gamma);
+    let floor = isFinite(minPressure) ? Math.min(1, Math.max(0, minPressure)) : 0;
+    return Math.min(1, Math.max(mapped, floor));
+}
+
+function shouldSuppressTouchForPen(pointerType: string, eventType: string, penContactCount: number, nowMs: number, penHoldUntilMs: number, enabled: boolean): boolean {
+    if (!enabled || pointerType !== "touch")
+        return false;
+    return penContactCount > 0 || nowMs < penHoldUntilMs;
+}
+
+// Extract ordered, non-empty, deduplicated coalesced samples including the latest parent sample.
+function collectCoalescedSamples(event: PointerEvent, eventType: string): PointerEvent[] {
+    if (eventType !== "pointermove")
+        return [event];
+    let list: PointerEvent[] = [];
+    if (typeof event.getCoalescedEvents === "function") {
+        try {
+            let got = event.getCoalescedEvents();
+            if (got && got.length > 0)
+                list = Array.prototype.slice.call(got);
+        } catch (_) {
+            list = [];
+        }
+    }
+    if (list.length === 0)
+        list = [event];
+    else {
+        let last: any = list[list.length - 1];
+        if (last.timeStamp < event.timeStamp || last.clientX !== event.clientX || last.clientY !== event.clientY || last.pressure !== event.pressure)
+            list.push(event);
+    }
+    let out: PointerEvent[] = [];
+    let prevKey = "";
+    for (let item of list) {
+        if (!item)
+            continue;
+        let key = `${item.pointerId}:${item.timeStamp}:${item.clientX}:${item.clientY}:${item.pressure}`;
+        if (key !== prevKey) {
+            out.push(item);
+            prevKey = key;
+        }
+    }
+    return out.length > 0 ? out : [event];
+}
+
 class PEvent {
     event_type: string;
     pointer_id: number;
@@ -444,12 +530,14 @@ class PEvent {
         let y_scale = 1;
         if (settings.checks.get("enable_custom_input_areas").checked) {
             let custom_input_area: Rect = null;
-            if (event.pointerType == "mouse") {
-                custom_input_area = settings.custom_input_areas.mouse;
-            } else if (event.pointerType == "touch") {
-                custom_input_area = settings.custom_input_areas.touch;
-            } else if (event.pointerType == "pen") {
-                custom_input_area = settings.custom_input_areas.pen;
+            if (settings.custom_input_areas) {
+                if (event.pointerType == "mouse") {
+                    custom_input_area = settings.custom_input_areas.mouse;
+                } else if (event.pointerType == "touch") {
+                    custom_input_area = settings.custom_input_areas.touch;
+                } else if (event.pointerType == "pen") {
+                    custom_input_area = settings.custom_input_areas.pen;
+                }
             }
             if (custom_input_area) {
                 x_scale = custom_input_area.w;
@@ -462,9 +550,13 @@ class PEvent {
         this.y = (event.clientY - targetRect.top) / targetRect.height * y_scale + y_offset;
         // this.movement_x = event.movementX ? event.movementX : 0;
         // this.movement_y = event.movementY ? event.movementY : 0;
-        this.pressure = Math.max(event.pressure, settings.range_min_pressure.valueAsNumber);
-        this.tilt_x = event.tiltX;
-        this.tilt_y = event.tiltY;
+        let inContact = eventType == "pointerdown" || (event.buttons & 1) != 0 || (event.pressure > 0 && eventType != "pointerover" && eventType != "pointerenter");
+        let curve = settings.pressure_curve_input ? settings.pressure_curve_input.value : "linear";
+        let customGamma = settings.pressure_gamma_input ? settings.pressure_gamma_input.valueAsNumber : 1;
+        let minPressure = settings.range_min_pressure ? settings.range_min_pressure.valueAsNumber : 0;
+        this.pressure = mapPressureCurve(event.pressure, curve, customGamma, minPressure, inContact);
+        this.tilt_x = Math.max(-90, Math.min(90, event.tiltX || 0));
+        this.tilt_y = Math.max(-90, Math.min(90, event.tiltY || 0));
         this.width = event.width / diag_len;
         this.height = event.height / diag_len;
         this.twist = event.twist;
@@ -686,15 +778,26 @@ class Painter {
     }
 }
 
+let pointer_rect_cache: DOMRect = null;
+let pointer_rect_cache_target: Element = null;
+
 class PointerHandler {
     webSocket: WebSocket;
-    pointerTypes: string[];
+    penContactIds: Set<number>;
+    penHoldUntilMs: number;
+    activeTouches: Map<number, { event: PointerEvent, rect: DOMRect }>;
+    suppressedTouchIds: Set<number>;
 
     constructor(webSocket: WebSocket) {
         let video = document.getElementById("video");
         let canvas = document.getElementById("canvas");
         this.webSocket = webSocket;
-        this.pointerTypes = settings.pointer_types();
+        this.penContactIds = new Set();
+        this.penHoldUntilMs = 0;
+        this.activeTouches = new Map();
+        this.suppressedTouchIds = new Set();
+        pointer_rect_cache = null;
+        pointer_rect_cache_target = null;
 
         video.onpointerdown = (e) => this.onEvent(e, "pointerdown");
         video.onpointerup = (e) => this.onEvent(e, "pointerup");
@@ -802,25 +905,73 @@ class PointerHandler {
                 }
             }
         }
-        if (this.pointerTypes.includes(event.pointerType)) {
-            let rect = (event.target as HTMLElement).getBoundingClientRect();
-            const events = event_type === "pointermove" && typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [event];
-            for (let event of events) {
-                this.webSocket.send(
-                    JSON.stringify(
-                        {
-                            "PointerEvent": new PEvent(
-                                event_type,
-                                event,
-                                rect
-                            )
-                        }
-                    )
-                );
+        let now = performance.now();
+        let palmEnabled = settings.checks.get("pen_palm_rejection") ? settings.checks.get("pen_palm_rejection").checked : true;
+        if (event.pointerType == "pen") {
+            let penContact = event_type == "pointerdown" || (event.buttons & 1) != 0 || event.pressure > 0;
+            if (event_type == "pointerup" || event_type == "pointercancel" || event_type == "pointerleave" || event_type == "pointerout") {
+                this.penContactIds.delete(event.pointerId);
+                this.penHoldUntilMs = now + 450; // hold palm rejection briefly after pen lift
+            } else if (penContact) {
+                this.penContactIds.add(event.pointerId);
+                this.penHoldUntilMs = now + 300;
             }
-            if (settings.visible) {
-                settings.toggle();
+            // When pen makes contact, cancel any touches already injected to Windows so they never stick.
+            if (palmEnabled && this.penContactIds.size > 0 && this.activeTouches.size > 0) {
+                for (let [touchId, last] of this.activeTouches.entries()) {
+                    let cancelEv = new PEvent("pointercancel", last.event, last.rect);
+                    cancelEv.pressure = 0;
+                    this.webSocket.send(JSON.stringify({ "PointerEvent": cancelEv }));
+                    this.suppressedTouchIds.add(touchId);
+                }
+                this.activeTouches.clear();
             }
+        } else if (event.pointerType == "touch") {
+            // Once suppressed, ignore all subsequent events for this pointer until its terminal event,
+            // regardless of palm toggle changes or grace expiry.
+            if (this.suppressedTouchIds.has(event.pointerId)) {
+                if (event_type == "pointerup" || event_type == "pointercancel")
+                    this.suppressedTouchIds.delete(event.pointerId);
+                return;
+            }
+            if (palmEnabled && shouldSuppressTouchForPen("touch", event_type, this.penContactIds.size, now, this.penHoldUntilMs, true)) {
+                if (!this.activeTouches.has(event.pointerId)) {
+                    // Touch was never sent (or already cancelled above): never emit orphan move/up.
+                    this.suppressedTouchIds.add(event.pointerId);
+                    if (event_type == "pointerup" || event_type == "pointercancel")
+                        this.suppressedTouchIds.delete(event.pointerId);
+                    return;
+                }
+            }
+        }
+
+        if (!settings.pointer_types().includes(event.pointerType))
+            return;
+
+        let target = event.target as Element;
+        if (event_type == "pointerdown" || !pointer_rect_cache || pointer_rect_cache_target != target) {
+            pointer_rect_cache = target.getBoundingClientRect();
+            pointer_rect_cache_target = target;
+        }
+        let rect = pointer_rect_cache;
+
+        if (event.pointerType == "touch") {
+            if (event_type == "pointerdown" || event_type == "pointermove")
+                this.activeTouches.set(event.pointerId, { event, rect });
+            else if (event_type == "pointerup" || event_type == "pointercancel" || event_type == "pointerleave" || event_type == "pointerout")
+                this.activeTouches.delete(event.pointerId);
+        }
+
+        const samples = collectCoalescedSamples(event, event_type);
+        for (let sample of samples) {
+            this.webSocket.send(
+                JSON.stringify({
+                    "PointerEvent": new PEvent(event_type, sample, rect)
+                })
+            );
+        }
+        if (settings.visible) {
+            settings.toggle();
         }
     }
 }
@@ -1204,6 +1355,7 @@ function init() {
     webSocket.onerror = () => handle_disconnect("Lost connection.");
     webSocket.onclose = () => handle_disconnect("Connection closed.");
     window.onresize = () => {
+        pointer_rect_cache = null;
         stretch_video();
         canvas.width = window.innerWidth * window.devicePixelRatio;
         canvas.height = window.innerHeight * window.devicePixelRatio;
