@@ -64,6 +64,7 @@ Weylus in action with [Xournal++](https://github.com/xournalpp/xournalpp):
     * [Windows](#windows)
         * [Hardware Acceleration](#hardware-acceleration-2)
 * [Building](#building)
+    * [Windows (MSVC, prebuilt FFmpeg)](#windows-msvc-prebuilt-ffmpeg)
     * [Docker](#docker)
 * [How does this work?](#how-does-this-work)
     * [Stylus/Touch](#stylustouch)
@@ -295,10 +296,32 @@ Weylus can make use of Nvidias NVENC as well as Microsoft's MediaFoundation for 
 video encoding. Due to widely varying quality it is disabled by default.
 
 ## Building
-To build Weylus you need to install Rust, Typescript, make, git, a C compiler, nasm and bash. `cargo
-build` builds the project. By default Weylus is build in debug mode, if you want a release build run
-`cargo build --release`. On Linux some additional dependencies are required to build Weylus. On
-Debian or Ubuntu they can be installed via:
+
+### Windows (MSVC, prebuilt FFmpeg)
+
+On Windows 10/11 x64 the recommended path uses Visual Studio Build Tools (MSVC C++ workload and a
+Windows SDK), Rust's `x86_64-pc-windows-msvc` toolchain, Node.js >= 18, and a pinned prebuilt FFmpeg
+package. It does not require global `tsc`, NASM, `make`, or Bash:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1 -Release
+```
+
+The script runs `npm ci` with the committed `package-lock.json` (TypeScript `5.9.3`), verifies the
+SHA-256 of FFmpeg `8.0.1` from the persistent `GyanD/codexffmpeg` GitHub release, imports `vcvars64.bat`,
+builds with `--features ffmpeg-system`, and stages `weylus.exe` plus its DLLs under
+`target/weylus-windows/release/`. Omit `-Release` for a debug build. To avoid endpoint/anti-ransomware
+software blocking unsigned build scripts spawned inside the workspace, the script places Cargo's
+build target cache under `%LOCALAPPDATA%\Weylus\cargo-target\<checkout-hash>` by default; pass
+`-CargoTargetDir .\target` to keep it in the repository's `target/` directory. See
+[`docs/build-windows.md`](docs/build-windows.md) for all options and manual build details.
+
+### Source builds
+
+To build Weylus from source you need Rust, Node.js/npm (for local TypeScript), make, git, a C compiler,
+and on non-Windows source FFmpeg builds also nasm and bash. Run `npm ci` once after cloning. `cargo
+build` builds the project in debug mode; for a release build run `cargo build --release`. On Linux
+some additional dependencies are required to build Weylus. On Debian or Ubuntu they can be installed via:
 ```sh
 apt-get install -y libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev libxrender-dev \
 libxfixes-dev libxtst-dev libxrandr-dev libxcomposite-dev libxi-dev libxv-dev autoconf libtool-bin \
@@ -313,23 +336,30 @@ libXfixes-devel libXtst-devel libXrandr-devel libXcomposite-devel libXi-devel li
 pkg-config libdrm-devel pango-devel gstreamer1-devel \
 gstreamer1-plugins-base-devel dbus-devel nasm npm
 ```
-After npm is installed, typescript must be installed by:
+After Node.js and npm are installed, install the project's exact local TypeScript toolchain by:
 ```sh
-sudo npm install typescript -g
+npm ci
 ```
 
+The Cargo build script invokes `node_modules/typescript/bin/tsc` through Node and never requires or
+uses a global `tsc` installation.
+
 Note that building for the first time may take a while as by default ffmpeg needs to be built. On
-Windows only msvc is supported as C compiler; it is, however, possible to cross compile on Linux for
-Windows using minGW.
+Windows only msvc is supported as C compiler for native builds; it is, however, possible to cross
+compile on Linux for Windows using minGW. Native Windows MSVC source builds refuse to use WSL
+`System32\bash.exe`; set `WEYLUS_BASH` to a suitable MSYS2/Git Bash executable or use the prebuilt
+Windows script above.
 
 In case you do not want to build ffmpeg and libx264 via the supplied build script you can create the
-directory `deps/dist` yourself and copy static ffmpeg libraries built with support for libx264 and a
-static version of libx264 into `deps/dist/lib`. Additional `deps/dist/include` needs to be filled
-with ffmpeg's include header files. For hardware acceleration to work ffmpeg needs to be built with
-additional flags depending on your OS: Consult the variable `FFMPEG_EXTRA_ARGS` in `deps/build.sh`
-for details. Furthermore, for VAAPI on Linux a static version of libva is required as well.
+directory `deps/dist_<target_os>` (for example `deps/dist_windows` or `deps/dist_linux`) yourself and
+copy static ffmpeg libraries built with support for libx264 and a static version of libx264 into
+`deps/dist_<target_os>/lib`. Additional `deps/dist_<target_os>/include` needs to be filled with ffmpeg's
+include header files. For hardware acceleration to work ffmpeg needs to be built with additional
+flags depending on your OS: consult `FFMPEG_EXTRA_ARGS` in `deps/build.sh` for details. Furthermore,
+for VAAPI on Linux a static version of libva is required as well.
 
-The build script will only try to build ffmpeg if the directory `deps/dist` does not exist.
+Without `ffmpeg-system`, the build script only skips building FFmpeg when `deps/dist_<target_os>` already
+exists; a partial or interrupted cache directory is treated as present, so remove it before rebuilding.
 
 Alternatively passing `--features ffmpeg-system` to cargo will build Weylus using the system's
 version of ffmpeg. This is disabled by default for compatibility reasons, on newer systems this

@@ -4,7 +4,10 @@
     "lib": ["es2020", "dom", "es6"],
     "module": "commonjs",
     "outDir": "www/static",
-    "sourceMap": false
+    "sourceMap": false,
+    "strict": false,
+    "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true
   },
   "include": [
     "ts/**/*.ts"

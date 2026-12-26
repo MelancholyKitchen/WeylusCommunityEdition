@@ -2,6 +2,8 @@
 
 set -ex
 
+npm ci --ignore-scripts
+
 # cross compile windows version
 cargo build --target x86_64-pc-windows-gnu --release
 
