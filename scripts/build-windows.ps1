@@ -343,6 +343,11 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $stagingOut | Out-Null
     $stagedExe = Join-Path $stagingOut "weylus.exe"
+    $runningStaged = @(Get-Process weylus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $stagedExe })
+    if ($runningStaged.Count -gt 0) {
+        $pids = ($runningStaged | ForEach-Object { $_.Id }) -join ","
+        throw "Cannot overwrite running $stagedExe (PID: $pids). Stop it first (e.g. Desktop Weylus-iPad-Stop.cmd) and rerun the script."
+    }
     Copy-Item -LiteralPath $builtExe -Destination $stagedExe -Force
     Get-ChildItem -LiteralPath $ffmpegBin -Filter "*.dll" | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stagingOut $_.Name) -Force
