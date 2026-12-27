@@ -796,3 +796,36 @@ body, #settings {
     padding-right: 2px;
     box-sizing: border-box;
 }
+
+/* Slim, flush native-style drawer tab (no chunky wide button) */
+#handle {
+    right: 100%;
+    left: auto;
+    margin-right: 0;
+    margin-left: 0;
+    top: 18px;
+    width: 1.35em;
+    min-height: 3.6em;
+    padding: 0;
+    border-radius: 10px 0 0 10px;
+    border-right: none;
+    background: rgba(10, 170, 255, 0.15);
+    border-color: rgba(10, 170, 255, 0.28);
+    box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.10);
+    font-size: 125%;
+    opacity: 0.85;
+}
+#handle:hover, #handle:active {
+    opacity: 1;
+    background: rgba(10, 170, 255, 0.28);
+}
+#settings.lefty #handle,
+.lefty #handle {
+    left: 100%;
+    right: auto;
+    margin-left: 0;
+    margin-right: 0;
+    border-radius: 0 10px 10px 0;
+    border-left: none;
+    border-right-color: rgba(10, 170, 255, 0.28);
+}

@@ -1910,6 +1910,11 @@ function handle_messages(
         upd_buf();
         frame_count += 1;
     }
+    // Return cleanup so closed/replaced sockets never leak intervals across reconnects.
+    return () => {
+        window.clearInterval(catchupTimer);
+        window.clearInterval(heartbeatTimer);
+    };
 }
 
 function check_apis() {
@@ -2174,6 +2179,7 @@ function init() {
     let reconnectAttempt = 0;
     let connectFailures = 0;
     let reconnectTimer: number = null;
+    let currentCleanupTimers: (() => void) = null;
     let reconnectScheduled = false;
     let manualClose = false;
     let banner = document.getElementById("conn_banner");
@@ -2205,6 +2211,7 @@ function init() {
         if (reconnectScheduled)
             return; // Latch: onerror + onclose count only once per failed socket.
         reconnectScheduled = true;
+        if (currentCleanupTimers) { try { currentCleanupTimers(); } catch (_) { } currentCleanupTimers = null; }
         connectFailures += 1;
         releaseAllLatchedModifiers(false);
         if (gestureReleaseHook)
@@ -2236,6 +2243,7 @@ function init() {
             window.clearTimeout(reconnectTimer);
             reconnectTimer = null;
         }
+        if (currentCleanupTimers) { try { currentCleanupTimers(); } catch (_) { } currentCleanupTimers = null; }
         reconnectScheduled = false;
         setBanner(connectFailures > 0 ? `正在重新连接电脑…（第 ${connectFailures + 1} 次尝试）` : "正在连接电脑服务…", true, false);
 
@@ -2248,7 +2256,7 @@ function init() {
             try { oldWs.onclose = null; oldWs.onerror = null; oldWs.close(); } catch (_) { }
         }
 
-        handle_messages(ws, video, () => {
+        currentCleanupTimers = handle_messages(ws, video, () => {
             if (currentSocket !== ws)
                 return;
             ensureInputHandlers(ws);
@@ -2260,9 +2268,20 @@ function init() {
                 settings.onCapturableList(window_names);
         });
 
+        // Explicit 5s handshake timeout: silent SYN drops (firewall) never leave ws stuck in CONNECTING.
+        let handshakeTimer: number = window.setTimeout(() => {
+            if (currentSocket !== ws || manualClose || reconnectScheduled)
+                return;
+            if (ws.readyState === WebSocket.OPEN)
+                return;
+            try { ws.onerror = null; ws.close(); } catch (_) { }
+            scheduleReconnect(ws, "连接超时");
+        }, 5000);
+
         ws.onopen = () => {
             if (currentSocket !== ws || manualClose)
                 return;
+            window.clearTimeout(handshakeTimer);
             reconnectAttempt = 0;
             connectFailures = 0; // Reset failure counter on successful handshake.
             reconnectScheduled = false;
@@ -2284,6 +2303,7 @@ function init() {
             scheduleReconnect(ws, "网络异常");
         };
         ws.onclose = () => {
+            window.clearTimeout(handshakeTimer);
             if (currentSocket !== ws) return;
             scheduleReconnect(ws, "连接关闭");
         };
