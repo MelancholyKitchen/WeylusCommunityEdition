@@ -202,7 +202,7 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
             || n <= 5
             || n % 60 == 0
         {
-            info!(
+            trace!(
                 "PointerIn n={} kind={:?} ty={:?} id={} xy=({:.3},{:.3}) pressure={:.4} tilt=({},{}) btn={:?} btns={:?}",
                 n, event.event_type, event.pointer_type, event.pointer_id, event.x, event.y,
                 event.pressure, event.tilt_x, event.tilt_y, event.button, event.buttons

@@ -19,6 +19,9 @@ let log_forward_recent: Map<string, number> = new Map();
 function forwardClientLog(msg: string) {
     if (!log_socket_ref || log_socket_ref.readyState !== WebSocket.OPEN)
         return;
+    // Never queue diagnostic logs ahead of real-time pen input on the WebSocket.
+    if (log_socket_ref.bufferedAmount > 32768)
+        return;
     let now = Date.now();
     let last = log_forward_recent.get(msg) || 0;
     if (now - last < 2000)
@@ -63,8 +66,8 @@ function run(level: string) {
 }
 
 function log(level: LogLevel, msg: string) {
-    // Forward diagnostic messages to server log (before local UI log_level filter) with dedup throttle.
-    if (level <= LogLevel.INFO)
+    // Forward only WARN/ERROR diagnostics (never INFO) so input WebSocket stays lightweight.
+    if (level >= LogLevel.WARN)
         forwardClientLog(LogLevel[level] + ": " + msg);
     if (level > log_level)
         return;
@@ -968,6 +971,8 @@ class PointerHandler {
     penHoldUntilMs: number;
     activeTouches: Map<number, { event: PointerEvent, rect: DOMRect }>;
     suppressedTouchIds: Set<number>;
+    queuedMove: { event: PointerEvent, rect: DOMRect } | null;
+    moveFramePending: boolean;
 
     constructor(webSocket: WebSocket) {
         let video = document.getElementById("video");
@@ -977,6 +982,8 @@ class PointerHandler {
         this.penHoldUntilMs = 0;
         this.activeTouches = new Map();
         this.suppressedTouchIds = new Set();
+        this.queuedMove = null;
+        this.moveFramePending = false;
         pointer_rect_cache = null;
         pointer_rect_cache_target = null;
 
@@ -1023,6 +1030,19 @@ class PointerHandler {
             elem.onwheel = (e) => {
                 this.webSocket.send(JSON.stringify({ "WheelEvent": new WEvent(e) }));
             }
+        }
+    }
+
+    flushPendingMove() {
+        if (this.queuedMove) {
+            let m = this.queuedMove;
+            this.queuedMove = null;
+            if (this.webSocket.readyState == WebSocket.OPEN)
+                this.webSocket.send(
+                    JSON.stringify({
+                        "PointerEvent": new PEvent("pointermove", m.event, m.rect)
+                    })
+                );
         }
     }
 
@@ -1148,11 +1168,24 @@ class PointerHandler {
                 this.activeTouches.delete(event.pointerId);
         }
 
-        const samples = collectCoalescedSamples(event, event_type);
-        for (let sample of samples) {
+        if (event_type == "pointermove") {
+            // Coalesce to at most one latest MOVE per display animation frame (60-120 Hz) instead of
+            // sending hundreds of coalesced samples per second into the OS input queue.
+            let samples = collectCoalescedSamples(event, event_type);
+            this.queuedMove = { event: samples[samples.length - 1], rect };
+            if (!this.moveFramePending) {
+                this.moveFramePending = true;
+                window.requestAnimationFrame(() => {
+                    this.moveFramePending = false;
+                    this.flushPendingMove();
+                });
+            }
+        } else {
+            // Terminal/state-changing events must flush preceding movement first to preserve ordering.
+            this.flushPendingMove();
             this.webSocket.send(
                 JSON.stringify({
-                    "PointerEvent": new PEvent(event_type, sample, rect)
+                    "PointerEvent": new PEvent(event_type, event, rect)
                 })
             );
         }
@@ -1558,7 +1591,7 @@ function handle_messages(
         forwardClientLog(
             `MSE_STAT rxChunks=${diagChunks} rxKB=${Math.round(diagBytes / 1024)} appended=${diagAppended} q=${queue.length} upd=${sourceBuffer ? sourceBuffer.updating : "none"} t=${video.currentTime.toFixed(2)} bufEnd=${be.toFixed(2)} ready=${video.readyState} paused=${video.paused} vSize=${video.videoWidth}x${video.videoHeight}`
         );
-    }, 2000);
+    }, 10000);
     window.addEventListener("unload", () => {
         window.clearInterval(catchupTimer);
         window.clearInterval(heartbeatTimer);
@@ -1654,7 +1687,9 @@ function init() {
             let m = 'video/mp4; codecs="' + c + '"';
             return c + "=" + (window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported(m) : "noMMS") + "/MS:" + (window.MediaSource ? window.MediaSource.isTypeSupported(m) : "noMS");
         }).join(" ");
-        log(LogLevel.INFO, `ClientEnv UA=${ua} MMS=${hasMMS} MS=${hasMS} support=[${res}] plainMMS=${window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported("video/mp4") : "n/a"}`);
+        let envText = `ClientEnv UA=${ua} MMS=${hasMMS} MS=${hasMS} support=[${res}] plainMMS=${window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported("video/mp4") : "n/a"}`;
+        log(LogLevel.INFO, envText);
+        forwardClientLog("INFO: " + envText);
     });
 
     debug_overlay = document.getElementById("debug_overlay");

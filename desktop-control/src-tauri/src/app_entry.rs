@@ -216,15 +216,26 @@ fn write_log_line_to_file(line: &str) {
 
 fn start_log_reader<R: Read + Send + 'static>(reader: R, app: AppHandle) {
     std::thread::spawn(move || {
-        let buf = BufReader::new(reader);
-        for line in buf.lines() {
-            match line {
-                Ok(l) => {
-                    let clean = strip_ansi(&l);
+        // Read raw bytes so non-UTF8 codec output can never kill the reader thread and back up the pipe.
+        let mut buf = BufReader::new(reader);
+        let mut raw: Vec<u8> = Vec::with_capacity(512);
+        loop {
+            raw.clear();
+            match buf.read_until(b'\n', &mut raw) {
+                Ok(0) => break, // EOF: child closed stream
+                Ok(_) => {
+                    while raw.last() == Some(&b'\n') || raw.last() == Some(&b'\r') {
+                        raw.pop();
+                    }
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let clean = strip_ansi(&text);
                     write_log_line_to_file(&clean);
                     let _ = app.emit("server-log", clean);
                 }
-                Err(_) => break,
+                Err(_) => {
+                    // Transient read error: keep draining rather than abandoning the pipe.
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
         }
     });

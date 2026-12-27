@@ -3,7 +3,7 @@ use winapi::shared::minwindef::DWORD;
 use winapi::shared::windef::{HWND, POINT};
 use winapi::um::winuser::*;
 
-use tracing::{debug, info, warn};
+use tracing::{debug, trace, warn};
 
 use crate::input::autopilot_device::{map_key, AutoPilotDevice};
 use crate::input::device::{InputDevice, InputDeviceType};
@@ -215,7 +215,7 @@ impl InputDevice for WindowsInput {
                     } else {
                         let no = PEN_INJECT_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         if no <= 3 || no % 120 == 0 {
-                            info!(
+                            trace!(
                                 "PenInject OK #{} pos=({}, {}) pressure1024={} tilt=({},{})",
                                 no, x, y, pressure_1024, event.tilt_x, event.tilt_y
                             );
