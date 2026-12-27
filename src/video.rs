@@ -277,6 +277,7 @@ mod tests {
         let pos = data.windows(4).position(|w| w == b"avcC").unwrap();
         let profile_idc = data[pos + 5];
         assert_eq!(profile_idc, 0x42, "expected Baseline profile_idc 0x42, got {profile_idc:#x}");
+        assert!(!data.windows(4).any(|w| w == b"x264"), "NVENC test fell back to software x264");
     }
 
     #[test]
@@ -285,6 +286,7 @@ mod tests {
         opts.try_nvenc = true;
         let data = run_synthetic_stream(opts, 8000, 1);
         assert_has(&data, b"hvc1", "NVENC HEVC hvc1");
+        assert!(!data.windows(4).any(|w| w == b"x265"), "NVENC HEVC test fell back to software x265");
     }
 
     #[test]

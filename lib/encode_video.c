@@ -616,7 +616,15 @@ void open_video(VideoContext* ctx, Error* err)
 			{"h264_qsv", "hevc_qsv", "vp9_qsv", "av1_qsv"},
 			{"h264_amf", "hevc_amf", NULL, "av1_amf"},
 		};
-		int enabled[4] = {ctx->try_mediafoundation, ctx->try_nvenc, ctx->try_qsv, ctx->try_amf};
+		int enabled[4] = {0, 0, 0, 0};
+#ifdef HAS_MEDIAFOUNDATION
+		enabled[0] = ctx->try_mediafoundation;
+#endif
+#ifdef HAS_NVENC
+		enabled[1] = ctx->try_nvenc;
+#endif
+		enabled[2] = ctx->try_qsv;
+		enabled[3] = ctx->try_amf;
 		int fam = ctx->codec_family;
 		if (fam < 0 || fam > 3)
 			fam = 0;
@@ -626,10 +634,6 @@ void open_video(VideoContext* ctx, Error* err)
 			cands[k].kind = k;
 			cands[k].enabled = enabled[k];
 			cands[k].name = names[k][fam];
-#ifdef _WIN32
-			if (k == 0 && fam == 0)
-				cands[k].enabled = 1;
-#endif
 		}
 
 		for (int idx = 0; idx < 4 && !using_hw; idx++)
@@ -637,24 +641,6 @@ void open_video(VideoContext* ctx, Error* err)
 			int kind = cands[idx].kind;
 			const char* enc_name = cands[idx].name;
 			if (!cands[idx].enabled || !enc_name)
-				continue;
-#ifdef HAS_MEDIAFOUNDATION
-			int allowed = (kind != 0);
-#else
-			int allowed = (kind != 0);
-#endif
-#ifdef HAS_MEDIAFOUNDATION
-			allowed = 1;
-#endif
-			if (!allowed)
-				continue;
-#ifdef HAS_NVENC
-			allowed = 1;
-#else
-			if (kind == 1)
-				allowed = 0;
-#endif
-			if (!allowed)
 				continue;
 
 			codec = avcodec_find_encoder_by_name(enc_name);
