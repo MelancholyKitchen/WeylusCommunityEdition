@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weylus 手写笔控制台</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">✎</div>
+      <div>
+        <h1>Weylus 手写笔控制台</h1>
+        <p class="subtitle">Windows → iPad 低延迟手写副屏 · 无需命令行</p>
+      </div>
+    </div>
+    <div class="status-wrap">
+      <span id="status_pill" class="pill pill-stopped">● 检测中…</span>
+      <div id="status_detail" class="status-detail">正在读取服务状态</div>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card connect-card">
+      <div class="card-head">
+        <h2>平板连接</h2>
+        <span class="tag">扫码直达</span>
+      </div>
+      <label class="field">
+        <span class="field-label">广播给平板的网卡地址</span>
+        <select id="ip_select"></select>
+      </label>
+
+      <div class="qr-frame" id="qr_box">
+        <div class="qr-placeholder">二维码加载中…</div>
+      </div>
+
+      <label class="field">
+        <span class="field-label">连接链接（含访问码）</span>
+        <div class="url-row">
+          <input id="url_text" type="text" readonly />
+          <button id="btn_copy" class="btn btn-outline">复制</button>
+        </div>
+      </label>
+
+      <div class="quick-actions">
+        <button id="btn_preview" class="btn btn-subtle">本机浏览器预览</button>
+      </div>
+      <p id="net_hint" class="hint">IPv6 地址会自动加上方括号 [ ]。若提示无法连接，请先检查防火墙端口规则或 iPad 与电脑网络路由。</p>
+    </section>
+
+    <section class="card settings-card">
+      <div class="card-head">
+        <h2>服务设置</h2>
+        <span class="tag">修改后点重启生效</span>
+      </div>
+
+      <div class="two-col">
+        <label class="field">
+          <span class="field-label">监听端口</span>
+          <input id="port" type="number" min="1024" max="65535" />
+        </label>
+        <label class="field">
+          <span class="field-label">访问码</span>
+          <input id="access_code" type="text" placeholder="留空则不设访问码" />
+        </label>
+      </div>
+
+      <label class="field">
+        <span class="field-label">监听协议</span>
+        <select id="bind_mode">
+          <option value="ipv6">IPv6（::，跨 IPv4 网段校园网适用）</option>
+          <option value="ipv4">IPv4（0.0.0.0，常规局域网）</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">视频编码器（一次只选一个）</span>
+        <select id="encoder">
+          <option value="cpu">CPU 软编 Constrained Baseline（Safari 最稳，推荐）</option>
+          <option value="nvenc">NVIDIA NVENC 硬编（实验，部分码流 iPad 解码不稳）</option>
+          <option value="mf">MediaFoundation 硬编</option>
+          <option value="qsv">Intel QSV 硬编（需 Intel 核显）</option>
+          <option value="amf">AMD AMF 硬编（需 AMD GPU）</option>
+        </select>
+      </label>
+
+      <label class="checkbox-row">
+        <input id="auto_start" type="checkbox" />
+        <span>打开本控制台时自动启动服务</span>
+      </label>
+
+      <div class="btn-row">
+        <button id="btn_start" class="btn btn-primary">启动服务</button>
+        <button id="btn_restart" class="btn btn-accent">保存并重启</button>
+        <button id="btn_stop" class="btn btn-danger">停止服务</button>
+      </div>
+
+      <p class="hint">服务进程以隐藏控制台方式运行（不会弹黑色 CMD 窗口）。关闭本窗口会停止由本控制台启动的服务，平时可点击最小化挂在任务栏。</p>
+      <p id="toast" class="toast"></p>
+    </section>
+
+    <section class="card log-card">
+      <div class="card-head">
+        <h2>实时运行日志</h2>
+        <div class="log-tools">
+          <label class="mini-check"><input id="auto_scroll" type="checkbox" checked /> 自动滚动</label>
+          <button id="btn_clear_log" class="btn btn-mini">清空</button>
+        </div>
+      </div>
+      <div id="logs" class="logs"></div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

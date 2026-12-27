@@ -1,0 +1,12 @@
+{
+  "name": "weylus-desktop-control",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native Tauri control panel for Weylus Windows server",
+  "scripts": {
+    "build": "tauri build --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

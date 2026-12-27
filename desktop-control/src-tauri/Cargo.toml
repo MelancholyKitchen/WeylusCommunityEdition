@@ -1,0 +1,24 @@
+[package]
+name = "weylus-control"
+version = "0.1.0"
+description = "Weylus native Tauri desktop control panel"
+authors = ["KiraMei"]
+edition = "2021"
+
+[lib]
+name = "weylus_control_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
