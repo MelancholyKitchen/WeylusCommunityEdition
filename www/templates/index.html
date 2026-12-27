@@ -9,7 +9,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
     <link rel="stylesheet" href="style.css">
-    <script src="lib.js?v=zh1"></script>
+    <script src="lib.js?v=cfr1"></script>
     <script>
         run("{{log_level}}");
     </script>
@@ -57,6 +57,7 @@
                 <label>最小压感阈值： <br><input type="range" id="min_pressure" min="0" max="1" step="0.01"
                         value="0" /></label>
                 <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>防手掌误触（手写笔优先）</span></label>
+                <label><input type="checkbox" id="pen_cursor_show" checked /> <span>显示笔尖位置光标</span></label>
                 <label>压感曲线：
                     <select id="pressure_curve">
                         <option value="linear">线性（标准）</option>

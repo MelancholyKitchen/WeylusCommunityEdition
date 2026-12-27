@@ -186,6 +186,13 @@ class Settings {
 
         // event handling
         this.checks.get("pen_palm_rejection").onchange = () => this.save_settings();
+        this.checks.get("pen_cursor_show").onchange = () => {
+            this.save_settings();
+            if (!this.checks.get("pen_cursor_show").checked) {
+                let el = document.getElementById("pen_cursor");
+                if (el) el.style.display = "none";
+            }
+        };
 
         // client only
         handle.onclick = () => { this.toggle() };
@@ -864,7 +871,34 @@ class PointerHandler {
         }
     }
 
+    updatePenCursor(event: PointerEvent, event_type: string) {
+        let el = document.getElementById("pen_cursor");
+        if (!el)
+            return;
+        let cb = settings && settings.checks.get("pen_cursor_show");
+        if (cb && !cb.checked) {
+            el.style.display = "none";
+            return;
+        }
+        if (event.pointerType !== "pen" && event.pointerType !== "mouse") {
+            if (event.pointerType === "touch")
+                el.style.display = "none";
+            return;
+        }
+        if (event_type === "pointerleave" || event_type === "pointerout" || event_type === "pointercancel") {
+            el.style.display = "none";
+            return;
+        }
+        let pr = isFinite(event.pressure) ? Math.max(0, Math.min(1, event.pressure)) : 0;
+        let size = Math.round(14 + pr * 36);
+        el.style.width = size + "px";
+        el.style.height = size + "px";
+        el.style.transform = `translate3d(${event.clientX - size / 2}px, ${event.clientY - size / 2}px, 0)`;
+        el.style.display = "block";
+    }
+
     onEvent(event: PointerEvent, event_type: string) {
+        this.updatePenCursor(event, event_type);
         if (settings.checks.get("enable_debug_overlay").checked) {
             let props = [
                 "altKey",
@@ -1265,17 +1299,42 @@ function handle_messages(
         });
     }
 
-    // Periodic backlog controller: catches latency growth even when no new packets arrive.
+    // Periodic backlog controller + playhead stall self-heal (even when readyState < 2).
+    let lastProgressT = -1;
+    let lastProgressWallMs = performance.now();
     let catchupTimer = window.setInterval(() => {
+        let now = performance.now();
+        if (video.currentTime > lastProgressT + 0.03) {
+            lastProgressT = video.currentTime;
+            lastProgressWallMs = now;
+        }
         if (sourceBuffer == null || mediaSource == null || mediaSource.readyState != "open")
             return;
-        if (video.paused || document.hidden || video.readyState < 2)
+        if (video.paused || document.hidden)
             return;
         let ranges = sourceBuffer.buffered;
         if (ranges.length == 0)
             return;
         let bufferedEnd = ranges.end(ranges.length - 1);
-        let now = performance.now();
+        let backlogSec = bufferedEnd - video.currentTime;
+        // Safari occasionally stalls its decoder at a timestamp with readyState=1 and no error event.
+        // If playhead has not advanced for 2.5s while buffered frames exist ahead, jump to live edge.
+        if (now - lastProgressWallMs > 2500 && backlogSec > 0.4 && (now - lastSeekMs >= 2000 || now < lastSeekMs)) {
+            let stuckAt = video.currentTime;
+            let target = Math.max(stuckAt, bufferedEnd - 0.05);
+            lastSeekMs = now;
+            lastProgressWallMs = now;
+            try {
+                video.playbackRate = 1.0;
+                video.currentTime = target;
+                log(LogLevel.WARN, `播放头停滞自动恢复：从 ${stuckAt.toFixed(2)}s 跳到直播前沿 ${target.toFixed(2)}s（原积压 ${Math.round(backlogSec * 1000)}ms）`);
+            } catch (e) {
+                log(LogLevel.ERROR, "播放头自愈 seek 异常: " + e);
+            }
+            return;
+        }
+        if (video.readyState < 2)
+            return;
         let aggressive = settings ? settings.check_aggressive_seek.checked : true;
         let decision = evaluateVideoCatchUp(
             video.currentTime,

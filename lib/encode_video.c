@@ -67,6 +67,7 @@ typedef struct VideoContext
 	void* buf;
 	void* rust_ctx;
 	int pts;
+	int last_pts_ms;
 	int initialized;
 	int frame_allocated;
 	int try_vaapi;
@@ -957,7 +958,25 @@ void encode_video_frame(VideoContext* ctx, int millis, Error* err)
 	if (!frame)
 		ERROR(err, 1, "Frame not initialized!");
 
-	frame->pts = millis;
+	// Guarantee strictly monotonic, bounded-duration timestamps (10..100 ms in 1/1000 timebase).
+	// Duplicate millisecond timestamps create 0-duration MP4 samples, and multi-second idle gaps create
+	// huge sample durations/holes; both cause Safari's hardware decoder to stall at a fixed timestamp.
+	if (ctx->last_pts_ms >= 0)
+	{
+		int next_ms = millis;
+		int min_next = ctx->last_pts_ms + 10;
+		int max_next = ctx->last_pts_ms + 100;
+		if (next_ms < min_next)
+			next_ms = min_next;
+		if (next_ms > max_next)
+			next_ms = max_next;
+		ctx->last_pts_ms = next_ms;
+	}
+	else
+	{
+		ctx->last_pts_ms = millis;
+	}
+	frame->pts = ctx->last_pts_ms;
 
 	ret = avcodec_send_frame(ctx->c, frame);
 	if (ret < 0)
@@ -1003,6 +1022,7 @@ VideoContext* init_video_encoder(
 	ctx->width_in = width_in;
 	ctx->height_in = height_in;
 	ctx->pts = 0;
+	ctx->last_pts_ms = -1;
 	ctx->initialized = 0;
 	ctx->frame_allocated = 0;
 	ctx->try_vaapi = try_vaapi;
