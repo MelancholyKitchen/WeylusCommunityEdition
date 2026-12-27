@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -199,6 +199,21 @@ fn strip_ansi(input: &str) -> String {
     out
 }
 
+static LOG_FILE_SLOT: std::sync::OnceLock<Mutex<Option<fs::File>>> = std::sync::OnceLock::new();
+
+fn log_file_slot() -> &'static Mutex<Option<fs::File>> {
+    LOG_FILE_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn write_log_line_to_file(line: &str) {
+    if let Ok(mut guard) = log_file_slot().lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "{}", line);
+            let _ = f.flush();
+        }
+    }
+}
+
 fn start_log_reader<R: Read + Send + 'static>(reader: R, app: AppHandle) {
     std::thread::spawn(move || {
         let buf = BufReader::new(reader);
@@ -206,6 +221,7 @@ fn start_log_reader<R: Read + Send + 'static>(reader: R, app: AppHandle) {
             match line {
                 Ok(l) => {
                     let clean = strip_ansi(&l);
+                    write_log_line_to_file(&clean);
                     let _ = app.emit("server-log", clean);
                 }
                 Err(_) => break,
@@ -229,9 +245,13 @@ fn stop_server_inner(app: &AppHandle) -> StatusInfo {
     #[cfg(windows)]
     run_hidden("taskkill.exe", &["/F", "/IM", "weylus.exe"]);
     std::thread::sleep(Duration::from_millis(350));
+    write_log_line_to_file("[控制台] 服务已停止");
     let st = compute_status(app);
     let _ = app.emit("server-status", st.clone());
     let _ = app.emit("server-log", "[控制台] 服务已停止".to_string());
+    if let Ok(mut guard) = log_file_slot().lock() {
+        *guard = None;
+    }
     st
 }
 
@@ -281,6 +301,11 @@ fn start_server_inner(app: AppHandle, s: Settings) -> Result<StatusInfo, String>
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
+    // Reset and open a fresh per-run server log file beside the executable for easy inspection.
+    if let Ok(mut guard) = log_file_slot().lock() {
+        *guard = fs::File::create(dir.join("WeylusControl-server.log")).ok();
+    }
+
     let mut child = cmd.spawn().map_err(|e| format!("启动 weylus.exe 失败: {e}"))?;
     let pid = child.id();
     if let Some(out) = child.stdout.take() {
@@ -295,13 +320,12 @@ fn start_server_inner(app: AppHandle, s: Settings) -> Result<StatusInfo, String>
         *guard = Some(child);
     }
 
-    let _ = app.emit(
-        "server-log",
-        format!(
-            "[控制台] 已启动 Weylus 服务 PID={}，编码模式={}，绑定={}，端口={}",
-            pid, s.encoder, bind_addr, s.port
-        ),
+    let start_msg = format!(
+        "[控制台] 已启动 Weylus 服务 PID={}，编码模式={}，绑定={}，端口={}",
+        pid, s.encoder, bind_addr, s.port
     );
+    write_log_line_to_file(&start_msg);
+    let _ = app.emit("server-log", start_msg);
 
     // Give the server a moment to bind sockets before computing status.
     std::thread::sleep(Duration::from_millis(700));

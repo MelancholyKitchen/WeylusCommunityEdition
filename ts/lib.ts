@@ -1287,37 +1287,48 @@ function handle_messages(
             webSocket.send('"RestartVideo"');
     }
 
-    function upd_buf() {
-        if (sourceBuffer == null || mediaSource == null)
-            return;
-        if (mediaSource.readyState != "open" || sourceBuffer.updating)
-            return;
+    function safeBufferedEnd(): number {
+        try {
+            if (!sourceBuffer || !mediaSource || mediaSource.readyState != "open")
+                return -1;
+            let b = sourceBuffer.buffered;
+            if (!b || b.length == 0)
+                return 0;
+            return b.end(b.length - 1);
+        } catch (_) {
+            return -1;
+        }
+    }
 
-        // Prune old ranges safely behind the playhead (one async remove per update cycle).
-        let cutoff = video.currentTime - MAX_RETAINED_BEHIND_SEC;
-        if (cutoff > 0 && sourceBuffer.buffered.length > 0) {
-            for (let i = 0; i < sourceBuffer.buffered.length; i++) {
-                let start = sourceBuffer.buffered.start(i);
-                let end = sourceBuffer.buffered.end(i);
-                let removeEnd = Math.min(end, cutoff);
-                if (start < removeEnd - 0.05) {
-                    try {
+    function upd_buf() {
+        if (sourceBuffer == null || mediaSource == null || mediaSource.readyState != "open")
+            return;
+        try {
+            if (sourceBuffer.updating)
+                return;
+
+            // Prune old ranges safely behind the playhead (one async remove per update cycle).
+            let b = sourceBuffer.buffered;
+            let cutoff = video.currentTime - MAX_RETAINED_BEHIND_SEC;
+            if (cutoff > 0 && b.length > 0) {
+                for (let i = 0; i < b.length; i++) {
+                    let start = b.start(i);
+                    let end = b.end(i);
+                    let removeEnd = Math.min(end, cutoff);
+                    if (start < removeEnd - 0.05) {
                         sourceBuffer.remove(start, removeEnd);
                         return;
-                    } catch (_) {
-                        break;
                     }
                 }
             }
-        }
 
-        if (queue.length > 0) {
-            try {
+            if (queue.length > 0) {
                 sourceBuffer.appendBuffer(queue.shift());
                 diagAppended += 1;
-            } catch (err) {
-                log(LogLevel.ERROR, "appendBuffer exception: " + String(err) + " queueLeft=" + queue.length + " bufferedRanges=" + (sourceBuffer ? sourceBuffer.buffered.length : -1));
             }
+        } catch (err) {
+            // SourceBuffer can become detached/invalid mid-frame when MediaSource closes.
+            log(LogLevel.WARN, "MSE 缓冲操作已安全跳过（SourceBuffer 状态切换）: " + String(err));
         }
     }
 
@@ -1393,10 +1404,9 @@ function handle_messages(
             return;
         if (video.paused || document.hidden)
             return;
-        let ranges = sourceBuffer.buffered;
-        if (ranges.length == 0)
+        let bufferedEnd = safeBufferedEnd();
+        if (bufferedEnd <= 0)
             return;
-        let bufferedEnd = ranges.end(ranges.length - 1);
         let backlogSec = bufferedEnd - video.currentTime;
         // Safari occasionally stalls its decoder at a timestamp with readyState=1 and no error event.
         // If playhead has not advanced for 2.5s while buffered frames exist ahead, jump to live edge.
@@ -1447,9 +1457,9 @@ function handle_messages(
     const heartbeatTimer = window.setInterval(() => {
         if (webSocket.readyState != WebSocket.OPEN)
             return;
-        let be = (sourceBuffer && sourceBuffer.buffered.length > 0)
-            ? sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1)
-            : 0;
+        let be = safeBufferedEnd();
+        if (be < 0)
+            return;
         forwardClientLog(
             `MSE_STAT rxChunks=${diagChunks} rxKB=${Math.round(diagBytes / 1024)} appended=${diagAppended} q=${queue.length} upd=${sourceBuffer ? sourceBuffer.updating : "none"} t=${video.currentTime.toFixed(2)} bufEnd=${be.toFixed(2)} ready=${video.readyState} paused=${video.paused} vSize=${video.videoWidth}x${video.videoHeight}`
         );
