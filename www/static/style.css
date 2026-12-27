@@ -359,3 +359,194 @@ label input:disabled + span {
     line-height: 1.55;
     white-space: nowrap;
 }
+
+/* --- Phase 3 UI spacing and typography polish (Chinese settings readability) --- */
+#settings {
+    width: 340px;
+    max-width: 90vw;
+    padding: 18px 18px 22px;
+    font-size: 14px;
+    line-height: 1.55;
+    box-sizing: border-box;
+}
+#settings h2 {
+    font-size: 18px;
+    line-height: 1.4;
+    margin: 0 0 14px 0;
+    text-align: center;
+    font-weight: 700;
+}
+#settings h3 {
+    font-size: 15px;
+    line-height: 1.4;
+    margin: 18px 0 10px 0;
+    text-align: left;
+    border-left: 3px solid #0aaaff;
+    padding-left: 8px;
+    font-weight: 600;
+}
+#settings section {
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+}
+#settings section:last-of-type {
+    border-bottom: none;
+}
+#settings section label {
+    display: block;
+    margin-top: 10px;
+    line-height: 1.55;
+}
+#settings section label:first-child {
+    margin-top: 4px;
+}
+#settings label br {
+    display: none;
+}
+#settings label:has(> input[type="checkbox"]:first-child) {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin-top: 10px;
+    line-height: 1.5;
+}
+#settings input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    margin: 2px 0 0 0;
+    flex-shrink: 0;
+    accent-color: #0aaaff;
+}
+#settings select {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 6px 0 0 0;
+    padding: 8px 10px;
+    min-height: 38px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.35;
+}
+#scale_video + output {
+    display: inline-block;
+    margin: 4px 0 0 2px;
+    font-size: 12px;
+    line-height: 1.4;
+}
+#settings input[type="range"] {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 8px 0 4px 0;
+}
+#settings input[type="text"] {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+}
+#settings button:not(#refresh) {
+    box-sizing: border-box;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-size: 13.5px;
+    line-height: 1.35;
+    min-height: 40px;
+}
+#settings button#refresh {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 8px 0 2px 0;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    min-height: 38px;
+}
+#settings .codec-info {
+    margin: 6px 0 8px 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+    word-break: break-word;
+}
+#displayoptions {
+    gap: 10px;
+}
+#displayoptions label {
+    line-height: 1.45;
+}
+#handle {
+    width: 1.6em;
+    padding: 0.45em 0.3em;
+    font-size: 140%;
+    line-height: 1.2;
+}
+
+/* P3 floating panels spacing polish */
+.toolbar {
+    width: 208px;
+}
+.p3-head {
+    padding: 8px 11px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.p3-head button {
+    font-size: 15px;
+    padding: 2px 6px;
+    line-height: 1.2;
+}
+.tb-body {
+    padding: 10px;
+    gap: 8px;
+}
+.tb-btn {
+    padding: 10px 6px;
+    min-height: 40px;
+    font-size: 13.5px;
+    line-height: 1.25;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.tb-btn.tb-mod {
+    padding: 9px 3px;
+    font-size: 12.5px;
+    min-height: 36px;
+}
+.hud {
+    min-width: 176px;
+    font-size: 12.5px;
+}
+.hud-body {
+    padding: 9px 12px 11px;
+    line-height: 1.7;
+}
+.conn-banner {
+    font-size: 13.5px;
+    padding: 10px 16px;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+.conn-banner button {
+    padding: 5px 12px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+}
+@media (max-width: 480px) {
+    #settings {
+        width: 88vw;
+        padding: 16px 15px 20px;
+    }
+    .conn-banner {
+        white-space: normal;
+        max-width: 94vw;
+        flex-wrap: wrap;
+        justify-content: center;
+    }
+}
