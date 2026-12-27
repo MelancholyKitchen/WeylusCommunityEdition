@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=cfr2">
     <script src="lib.js?v=cfr1"></script>
     <script>
         run("{{log_level}}");
@@ -19,6 +19,7 @@
     <main id="main">
         <video id="video" autoplay muted defaultMuted playsinline disablePictureInPicture></video>
         <canvas id="canvas" class="vanish"></canvas>
+        <div id="pen_cursor"></div>
         <div id="debug_overlay" class="hide"></div>
     </main>
     <div id="settings">
