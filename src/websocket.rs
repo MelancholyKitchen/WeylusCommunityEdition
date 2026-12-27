@@ -64,6 +64,7 @@ pub struct WeylusClientHandler<S, R, FnUInput> {
     client_name: Option<String>,
     video_thread: JoinHandle<()>,
     video_session_id: usize,
+    pointer_event_count: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +108,7 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
             client_name: None,
             video_thread,
             video_session_id,
+            pointer_event_count: 0,
         }
     }
 
@@ -183,6 +185,18 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
     }
 
     fn process_pointer_event(&mut self, event: &PointerEvent) {
+        self.pointer_event_count += 1;
+        let n = self.pointer_event_count;
+        if matches!(event.event_type, crate::protocol::PointerEventType::DOWN | crate::protocol::PointerEventType::UP | crate::protocol::PointerEventType::CANCEL)
+            || n <= 5
+            || n % 60 == 0
+        {
+            info!(
+                "PointerIn n={} kind={:?} ty={:?} id={} xy=({:.3},{:.3}) pressure={:.4} tilt=({},{}) btn={:?} btns={:?}",
+                n, event.event_type, event.pointer_type, event.pointer_id, event.x, event.y,
+                event.pressure, event.tilt_x, event.tilt_y, event.button, event.buttons
+            );
+        }
         if self.input_device.is_some() {
             self.input_device
                 .as_mut()

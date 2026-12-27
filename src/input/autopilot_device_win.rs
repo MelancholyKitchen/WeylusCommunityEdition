@@ -3,7 +3,7 @@ use winapi::shared::minwindef::DWORD;
 use winapi::shared::windef::{HWND, POINT};
 use winapi::um::winuser::*;
 
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::input::autopilot_device::{map_key, AutoPilotDevice};
 use crate::input::device::{InputDevice, InputDeviceType};
@@ -197,10 +197,29 @@ impl InputDevice for WindowsInput {
                         tiltX: normalize_tilt(event.tilt_x),
                         tiltY: normalize_tilt(event.tilt_y),
                     };
+                    static PEN_INJECT_OK: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
+                    static PEN_INJECT_FAIL: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
                     if InjectSyntheticPointerInput(self.pointer_device_handle, &pointer_type_info, 1)
                         == 0
                     {
-                        debug!("InjectSyntheticPointerInput (pen) returned failure");
+                        let err = winapi::um::errhandlingapi::GetLastError();
+                        let nf = PEN_INJECT_FAIL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if nf <= 10 || nf % 30 == 0 {
+                            warn!(
+                                "PenInject FAIL #{} pos=({}, {}) flags=0x{:x} pressure1024={} win32_err={}",
+                                nf, x, y, pointer_flags, pressure_1024, err
+                            );
+                        }
+                    } else {
+                        let no = PEN_INJECT_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if no <= 3 || no % 120 == 0 {
+                            info!(
+                                "PenInject OK #{} pos=({}, {}) pressure1024={} tilt=({},{})",
+                                no, x, y, pressure_1024, event.tilt_x, event.tilt_y
+                            );
+                        }
                     }
                 }
             }

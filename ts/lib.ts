@@ -1199,6 +1199,7 @@ function handle_messages(
         if (queue.length > 0) {
             try {
                 sourceBuffer.appendBuffer(queue.shift());
+                diagAppended += 1;
             } catch (err) {
                 log(LogLevel.ERROR, "appendBuffer exception: " + String(err) + " queueLeft=" + queue.length + " bufferedRanges=" + (sourceBuffer ? sourceBuffer.buffered.length : -1));
             }
@@ -1302,7 +1303,21 @@ function handle_messages(
         }
         // No automatic RestartVideo from timer loop.
     }, 100);
-    window.addEventListener("unload", () => window.clearInterval(catchupTimer), { once: true });
+    let diagChunks = 0, diagBytes = 0, diagAppended = 0;
+    const heartbeatTimer = window.setInterval(() => {
+        if (webSocket.readyState != WebSocket.OPEN)
+            return;
+        let be = (sourceBuffer && sourceBuffer.buffered.length > 0)
+            ? sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1)
+            : 0;
+        forwardClientLog(
+            `MSE_STAT rxChunks=${diagChunks} rxKB=${Math.round(diagBytes / 1024)} appended=${diagAppended} q=${queue.length} upd=${sourceBuffer ? sourceBuffer.updating : "none"} t=${video.currentTime.toFixed(2)} bufEnd=${be.toFixed(2)} ready=${video.readyState} paused=${video.paused} vSize=${video.videoWidth}x${video.videoHeight}`
+        );
+    }, 2000);
+    window.addEventListener("unload", () => {
+        window.clearInterval(catchupTimer);
+        window.clearInterval(heartbeatTimer);
+    }, { once: true });
 
     webSocket.onmessage = (event: MessageEvent) => {
         if (typeof event.data == "string") {
@@ -1341,6 +1356,8 @@ function handle_messages(
             }
         }
         // Append in order (H.264 reference chain stays intact); never auto-restart stream here.
+        diagChunks += 1;
+        diagBytes += event.data.byteLength || 0;
         queue.push(event.data);
         upd_buf();
         frame_count += 1;
