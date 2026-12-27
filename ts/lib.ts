@@ -2172,34 +2172,53 @@ function init() {
     let wsUrl = wsProtocol + wsHost + ":" + wsPort + "/ws" + window.location.search;
 
     let reconnectAttempt = 0;
+    let connectFailures = 0;
     let reconnectTimer: number = null;
     let reconnectScheduled = false;
     let manualClose = false;
     let banner = document.getElementById("conn_banner");
     let bannerText = document.getElementById("conn_banner_text");
+    let retryBtn = document.getElementById("btn_reconnect_now") as HTMLButtonElement;
 
-    function setBanner(text: string, connecting: boolean) {
-        if (!banner) return;
-        banner.classList.remove("hide");
-        banner.classList.toggle("connecting", connecting);
-        if (bannerText) bannerText.textContent = text;
+    // connecting=true -> blue quiet auto-reconnect pill (no manual button).
+    // connecting=false -> red alert after threshold failures, manual retry button visible.
+    function setBanner(text: string, connecting: boolean, showRetry: boolean) {
+        if (banner) {
+            banner.classList.remove("hide");
+            banner.classList.toggle("connecting", connecting);
+        }
+        if (bannerText)
+            bannerText.textContent = text;
+        if (retryBtn)
+            retryBtn.style.display = showRetry ? "" : "none";
     }
     function hideBanner() {
         if (banner) banner.classList.add("hide");
+        if (retryBtn) retryBtn.style.display = "none";
     }
+
+    const RETRY_BUTTON_THRESHOLD = 5;
 
     function scheduleReconnect(ws: WebSocket, reason: string) {
         if (manualClose || currentSocket !== ws)
-            return; // Stale socket guard (identity check).
+            return;
         if (reconnectScheduled)
-            return; // Single disconnected latch: onerror+onclose cannot schedule twice.
+            return; // Latch: onerror + onclose count only once per failed socket.
         reconnectScheduled = true;
+        connectFailures += 1;
         releaseAllLatchedModifiers(false);
         if (gestureReleaseHook)
             gestureReleaseHook();
+
         let delay = reconnectBackoffDelayMs(reconnectAttempt);
         reconnectAttempt += 1;
-        setBanner(`连接已断开（${reason}），${(delay / 1000).toFixed(1)} 秒后自动重连…`, false);
+        let delayText = (delay / 1000).toFixed(delay < 2000 ? 1 : 0);
+
+        if (connectFailures >= RETRY_BUTTON_THRESHOLD) {
+            setBanner(`已尝试 ${connectFailures} 次仍未连上电脑服务，请检查服务或网络`, false, true);
+        } else {
+            setBanner(`正在重新连接电脑…（第 ${connectFailures} 次未连上，${delayText} 秒后重试）`, true, false);
+        }
         reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connectOnce("auto");
@@ -2209,16 +2228,20 @@ function init() {
     function connectOnce(reason: string) {
         if (manualClose)
             return;
+        if (reason === "manual") {
+            reconnectAttempt = 0;
+            connectFailures = 0;
+        }
         if (reconnectTimer !== null) {
             window.clearTimeout(reconnectTimer);
             reconnectTimer = null;
         }
         reconnectScheduled = false;
-        setBanner("正在连接电脑服务…", true);
+        setBanner(connectFailures > 0 ? `正在重新连接电脑…（第 ${connectFailures + 1} 次尝试）` : "正在连接电脑服务…", true, false);
 
         let oldWs = currentSocket;
         let ws = new WebSocket(wsUrl);
-        currentSocket = ws; // Publish new socket BEFORE closing old one so old close is ignored.
+        currentSocket = ws;
         log_socket_ref = ws;
         ws.binaryType = "arraybuffer";
         if (oldWs) {
@@ -2241,6 +2264,7 @@ function init() {
             if (currentSocket !== ws || manualClose)
                 return;
             reconnectAttempt = 0;
+            connectFailures = 0; // Reset failure counter on successful handshake.
             reconnectScheduled = false;
             hideBanner();
             settings.webSocket = ws;
@@ -2251,7 +2275,6 @@ function init() {
                 wsSendSafe(ws, '"PauseVideo"');
             settings.send_server_config();
 
-            // One-time environment summary per new connection.
             let ua = navigator.userAgent;
             let envText = `Connected ${reason} UA=${ua} codecFamily=${settings.codec_family_input ? settings.codec_family_input.value : "h264"}`;
             forwardClientLog("INFO: " + envText);
