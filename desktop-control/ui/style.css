@@ -46,11 +46,10 @@ h1 { font-size: 20px; margin: 0 0 4px; font-weight: 700; letter-spacing: 0.5px; 
 
 .grid {
   display: grid;
-  grid-template-columns: 350px 1fr;
-  grid-template-rows: auto minmax(210px, 1fr);
+  grid-template-columns: 360px 1fr;
+  grid-template-rows: auto auto;
+  align-items: stretch;
   gap: 16px;
-  height: calc(100vh - 112px);
-  min-height: 650px;
 }
 .card {
   background: var(--card);
@@ -118,3 +117,33 @@ input:focus, select:focus { border-color: var(--blue); }
 .log-warn { color: #fbbf24; }
 .log-err { color: #f87171; }
 .log-ctl { color: #7dd3fc; }
+
+/* Fix overlap: natural row heights + dedicated log card height + scrollable page */
+body {
+  overflow-y: auto;
+}
+.connect-card {
+  justify-content: flex-start;
+  height: auto;
+}
+.qr-frame {
+  width: 200px;
+  height: 200px;
+  padding: 8px;
+  margin: 4px auto 10px;
+}
+.hint {
+  font-size: 11.5px;
+  line-height: 1.55;
+  margin: 10px 0 0;
+}
+.log-card {
+  grid-column: 1 / -1;
+  height: 260px;
+  min-height: 260px;
+}
+.log-card .logs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}

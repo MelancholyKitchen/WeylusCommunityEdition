@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
-    <link rel="stylesheet" href="style.css?v=ui1">
+    <link rel="stylesheet" href="style.css?v=ui2">
     <script src="lib.js?v=p3a"></script>
     <script>
         run("{{log_level}}");
@@ -42,32 +42,32 @@
                     <span>捕获鼠标指针</span>
                 </label>
                 <label><input type="checkbox" id="aggressive_seeking" checked /> <span>低延迟优先<br>（画面可能略跳）</span></label>
-                <label>分辨率预设（等比缩放）：<br>
+                <label>分辨率预设（等比）<br>
                     <select id="scale_video">
-                        <option value="1920">1080P（上限 1920×1080，推荐）</option>
-                        <option value="1280">720P（上限 1280×720）</option>
-                        <option value="2560">2K（上限 2560×1440）</option>
-                        <option value="0">原生分辨率（跟随屏幕）</option>
+                        <option value="1920">1080P（1920×1080）</option>
+                        <option value="1280">720P（1280×720）</option>
+                        <option value="2560">2K（2560×1440）</option>
+                        <option value="0">原生分辨率</option>
                     </select><output></output>
                 </label>
-                <label>编码格式（解码自动匹配）：<br>
+                <label>编码格式<br>
                     <select id="codec_family">
-                        <option value="h264">H.264 / AVC（兼容性最好）</option>
-                        <option value="hevc">H.265 / HEVC（苹果硬解省电）</option>
-                        <option value="vp9">VP9（需本机 MSE 支持）</option>
-                        <option value="av1">AV1（新一代编码，需 AV1 解码）</option>
+                        <option value="h264">H.264（最兼容）</option>
+                        <option value="hevc">H.265 / HEVC（省电）</option>
+                        <option value="vp9">VP9</option>
+                        <option value="av1">AV1</option>
                     </select>
                 </label>
-                <div id="codec_support_info" class="codec-info">正在检测本机解码支持…</div>
-                <label>传输码率上限：<br>
+                <div id="codec_support_info" class="codec-info"></div>
+                <label>码率上限<br>
                     <select id="bitrate_select">
-                        <option value="0">自动（按画质/分辨率智能调节）</option>
-                        <option value="4000">4 Mbps（省流优先）</option>
-                        <option value="6000">6 Mbps（均衡）</option>
-                        <option value="8000">8 Mbps（清晰推荐）</option>
-                        <option value="12000">12 Mbps（高画质）</option>
-                        <option value="16000">16 Mbps（精细笔迹）</option>
-                        <option value="25000">25 Mbps（原画级）</option>
+                        <option value="0">自动（智能码率）</option>
+                        <option value="4000">4 Mbps</option>
+                        <option value="6000">6 Mbps</option>
+                        <option value="8000">8 Mbps</option>
+                        <option value="12000">12 Mbps</option>
+                        <option value="16000">16 Mbps</option>
+                        <option value="25000">25 Mbps</option>
                     </select>
                 </label>
                 <label>帧率上限： <br><input type="range" id="frame_rate" value="0" /><output>30</output> fps</label>
@@ -86,7 +86,6 @@
                 <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>防手掌误触（手写笔优先）</span></label>
                 <label><input type="checkbox" id="pen_cursor_show" checked /> <span>显示笔尖位置光标</span></label>
                 <label><input type="checkbox" id="show_toolbar" checked /> <span>显示悬浮快捷工具栏</span></label>
-                <label><input type="checkbox" id="show_hud" checked /> <span>显示状态 HUD 浮层</span></label>
                 <label><input type="checkbox" id="gesture_enabled" /> <span>启用手势映射（双指缩放/平移）</span></label>
                 <label><input type="checkbox" id="gesture_tap_undo" /> <span>双指轻点触发撤销（需开启手势）</span></label>
                 <label>压感曲线：
@@ -113,6 +112,7 @@
             <section id="stats_section">
                 <label><span>接收帧率 FPS： </span><output id="fps">0</output></label>
                 <label><span>实时缓冲延迟： </span><output id="buffer_latency">0 ms</output></label>
+                <label><span>实时码率： </span><output id="side_bitrate">0.0 Mbps</output></label>
                 <label><span>实际输出画面： </span><output id="actual_resolution">-- × --</output></label>
             </section>
             <section id="debug_section">
@@ -133,7 +133,7 @@
 
     <div id="floating_toolbar" class="p3-panel toolbar">
         <div id="tb_head" class="p3-head">
-            <span class="p3-title">快捷栏</span>
+            <span class="p3-title"><span class="grip-dots">⋮⋮</span> 工具</span>
             <span class="p3-head-btns">
                 <button id="tb_collapse" type="button" title="收起/展开">－</button>
                 <button id="tb_hide" type="button" title="隐藏">×</button>
@@ -150,17 +150,6 @@
         </div>
     </div>
 
-    <div id="p3_hud" class="p3-panel hud">
-        <div id="hud_head" class="p3-head">
-            <span class="p3-title">状态</span>
-            <button id="hud_collapse" type="button" title="收起/展开">－</button>
-        </div>
-        <div id="hud_body" class="hud-body">
-            <div>FPS：<span id="hud_fps">0</span> · 码率：<span id="hud_mbps">0.0</span>M</div>
-            <div>缓冲：<span id="hud_backlog">0</span> ms</div>
-            <div id="hud_fmt">H.264 · --</div>
-        </div>
-    </div>
 </body>
 
 </html>

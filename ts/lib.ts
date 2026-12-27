@@ -352,16 +352,23 @@ class Settings {
         let info = document.getElementById("codec_support_info");
         if (!info)
             return;
+        info.textContent = "";
+        info.className = "codec-info codec-grid";
         let MS = window.ManagedMediaSource || window.MediaSource;
-        if (!MS) {
-            info.textContent = "当前浏览器未检测到 MSE 支持";
-            return;
+        let items: [string, string][] = [
+            ["H.264", 'video/mp4; codecs="avc1.42E01F"'],
+            ["HEVC", 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+            ["VP9", 'video/mp4; codecs="vp09"'],
+            ["AV1", 'video/mp4; codecs="av01"'],
+        ];
+        for (let pair of items) {
+            let badge = document.createElement("span");
+            badge.className = "codec-pill";
+            let supported = MS ? MS.isTypeSupported(pair[1]) : false;
+            badge.classList.add(supported ? "ok" : "bad");
+            badge.textContent = `${pair[0]} ${supported ? "✓" : "✕"}`;
+            info.appendChild(badge);
         }
-        let chk = (s: string) => MS.isTypeSupported(s) ? "✓支持" : "✗不支持";
-        info.textContent =
-            `本机解码检测：H.264 ${chk('video/mp4; codecs="avc1.42E01F"')} · ` +
-            `HEVC ${chk('video/mp4; codecs="hvc1.1.6.L93.B0"')} · ` +
-            `VP9 ${chk('video/mp4; codecs="vp09"')} · AV1 ${chk('video/mp4; codecs="av01"')}`;
     }
 
     send_server_config() {
@@ -1928,6 +1935,7 @@ function check_apis() {
     }
 }
 
+// Simple, leak-free drag bound ONLY to the handle element (no global window listeners left behind).
 function makeOverlayDraggable(panel: HTMLElement, handle: HTMLElement, storageKey: string) {
     if (!panel || !handle)
         return;
@@ -1941,34 +1949,58 @@ function makeOverlayDraggable(panel: HTMLElement, handle: HTMLElement, storageKe
         }
     } catch (_) { }
 
+    let cleanupFns: Array<() => void> = [];
     handle.addEventListener("pointerdown", (e: PointerEvent) => {
         if ((e.target as HTMLElement).tagName === "BUTTON")
             return;
         e.preventDefault();
         e.stopPropagation();
+
+        // Clean any previous unfinished drag before starting a new one.
+        for (let fn of cleanupFns) fn();
+        cleanupFns = [];
+
         let rect = panel.getBoundingClientRect();
         let sx = e.clientX, sy = e.clientY, ox = rect.left, oy = rect.top;
-        let onMove = (ev: PointerEvent) => {
-            let nx = Math.max(0, Math.min(window.innerWidth - 56, ox + ev.clientX - sx));
-            let ny = Math.max(0, Math.min(window.innerHeight - 32, oy + ev.clientY - sy));
+        let moved = false;
+
+        const onMove = (ev: PointerEvent) => {
+            if (ev.pointerId !== e.pointerId) return;
+            let dx = ev.clientX - sx, dy = ev.clientY - sy;
+            if (Math.abs(dx) + Math.abs(dy) > 4)
+                moved = true;
+            let nx = Math.max(0, Math.min(window.innerWidth - 56, ox + dx));
+            let ny = Math.max(0, Math.min(window.innerHeight - 32, oy + dy));
             panel.style.left = nx + "px";
             panel.style.top = ny + "px";
             panel.style.right = "auto";
             panel.style.bottom = "auto";
         };
-        let onUp = (ev: PointerEvent) => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            window.removeEventListener("pointercancel", onUp);
-            try {
-                let r = panel.getBoundingClientRect();
-                localStorage.setItem(storageKey, JSON.stringify({ x: r.left, y: r.top }));
-            } catch (_) { }
-            try { handle.releasePointerCapture(ev.pointerId); } catch (_) { }
+        const onEnd = (ev: PointerEvent) => {
+            for (let fn of cleanupFns) fn();
+            cleanupFns = [];
+            if (moved) {
+                try {
+                    let r = panel.getBoundingClientRect();
+                    localStorage.setItem(storageKey, JSON.stringify({ x: r.left, y: r.top }));
+                } catch (_) { }
+            }
         };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        const onCancelEvent = (ev: Event) => { e.preventDefault(); e.stopPropagation(); };
+
+        handle.addEventListener("pointermove", onMove);
+        handle.addEventListener("pointerup", onEnd);
+        handle.addEventListener("pointercancel", onEnd);
+        handle.addEventListener("lostpointercapture", onEnd);
+        handle.addEventListener("click", onCancelEvent);
+        cleanupFns.push(() => handle.removeEventListener("pointermove", onMove));
+        cleanupFns.push(() => handle.removeEventListener("pointerup", onEnd));
+        cleanupFns.push(() => handle.removeEventListener("pointercancel", onEnd));
+        cleanupFns.push(() => handle.removeEventListener("lostpointercapture", onEnd));
+        cleanupFns.push(() => {
+            handle.removeEventListener("click", onCancelEvent);
+            window.setTimeout(() => { }, 0);
+        });
         try { handle.setPointerCapture(e.pointerId); } catch (_) { }
     });
 }
@@ -1992,58 +2024,52 @@ function releaseAllLatchedModifiers(sendUp: boolean) {
 
 function setupP3Overlays() {
     let toolbar = document.getElementById("floating_toolbar");
-    let hud = document.getElementById("p3_hud");
-    if (!toolbar || !hud)
+    if (!toolbar)
         return;
 
     let applyVis = () => {
         let tbCb = settings.checks.get("show_toolbar");
-        let hudCb = settings.checks.get("show_hud");
         toolbar.style.display = !tbCb || tbCb.checked ? "block" : "none";
-        hud.style.display = !hudCb || hudCb.checked ? "block" : "none";
     };
     applyVis();
 
-    for (let id of ["show_toolbar", "show_hud", "gesture_tap_undo"]) {
-        let cb = settings.checks.get(id);
-        if (cb) cb.onchange = () => { settings.save_settings(); applyVis(); };
-    }
+    let tbShowCb = settings.checks.get("show_toolbar");
+    if (tbShowCb) tbShowCb.onchange = () => { settings.save_settings(); applyVis(); };
     let geCb = settings.checks.get("gesture_enabled");
     if (geCb) geCb.onchange = () => {
         settings.save_settings();
         if (!geCb.checked && gestureReleaseHook)
             gestureReleaseHook();
     };
+    let guCb = settings.checks.get("gesture_tap_undo");
+    if (guCb) guCb.onchange = () => settings.save_settings();
 
-    let setupCollapse = (panel: HTMLElement, btnId: string, storeKey: string, body: HTMLElement) => {
-        let btn = document.getElementById(btnId) as HTMLButtonElement;
-        if (!btn) return;
+    // Collapse toggle for toolbar.
+    let tbBody = document.getElementById("tb_body");
+    let tbBtn = document.getElementById("tb_collapse") as HTMLButtonElement;
+    if (tbBtn && tbBody) {
         try {
-            if (localStorage.getItem(storeKey) === "1") {
-                panel.classList.add("collapsed");
-                body.style.display = "none";
-                btn.textContent = "＋";
+            if (localStorage.getItem("p3_tb_collapsed") === "1") {
+                toolbar.classList.add("collapsed");
+                tbBody.style.display = "none";
+                tbBtn.textContent = "＋";
             }
         } catch (_) { }
-        btn.onpointerdown = (e) => { e.stopPropagation(); };
-        btn.onclick = (e) => {
+        tbBtn.onpointerdown = (e) => e.stopPropagation();
+        tbBtn.onclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            let collapsed = panel.classList.toggle("collapsed");
-            body.style.display = collapsed ? "none" : "";
-            btn.textContent = collapsed ? "＋" : "－";
-            try { localStorage.setItem(storeKey, collapsed ? "1" : "0"); } catch (_) { }
+            let collapsed = toolbar.classList.toggle("collapsed");
+            tbBody.style.display = collapsed ? "none" : "";
+            tbBtn.textContent = collapsed ? "＋" : "－";
+            try { localStorage.setItem("p3_tb_collapsed", collapsed ? "1" : "0"); } catch (_) { }
         };
-    };
-    setupCollapse(toolbar, "tb_collapse", "p3_tb_collapsed", document.getElementById("tb_body"));
-    setupCollapse(hud, "hud_collapse", "p3_hud_collapsed", document.getElementById("hud_body"));
+    }
 
-    makeOverlayDraggable(toolbar, document.getElementById("tb_head"), "p3_tb_pos");
-    makeOverlayDraggable(hud, document.getElementById("hud_head"), "p3_hud_pos");
+    makeOverlayDraggable(toolbar, document.getElementById("tb_head"), "p3_tb_pos_v2");
 
     for (let evType of ["pointerdown", "pointerup", "pointermove", "pointercancel"]) {
         toolbar.addEventListener(evType, (e) => e.stopPropagation());
-        hud.addEventListener(evType, (e) => e.stopPropagation());
     }
 
     let tbHideBtn = document.getElementById("tb_hide") as HTMLButtonElement;
@@ -2089,33 +2115,17 @@ function setupP3Overlays() {
 
     window.addEventListener("blur", () => releaseAllLatchedModifiers(true));
 
-    // Lightweight 500 ms HUD updater (local DOM only, never touches WebSocket).
+    // Side-panel bitrate display (integrated into existing settings statistics, no duplicate HUD).
     let lastBytes = hudByteTotal, lastT = performance.now();
     window.setInterval(() => {
-        if (toolbar.style.display !== "none") {
-            // toolbar visible indicator stays lightweight
-        }
-        if (hud.style.display === "none") return;
         let now = performance.now();
         let dt = Math.max(0.1, (now - lastT) / 1000);
-        let mbps = (hudByteTotal - lastBytes) * 8 / dt / 1000000;
+        let mbps = Math.max(0, (hudByteTotal - lastBytes) * 8 / dt / 1000000);
         lastBytes = hudByteTotal;
         lastT = now;
-        let fpsEl = document.getElementById("hud_fps");
-        let mbpsEl = document.getElementById("hud_mbps");
-        let blEl = document.getElementById("hud_backlog");
-        let fmtEl = document.getElementById("hud_fmt");
-        let video = document.getElementById("video") as HTMLVideoElement;
-        let codecMap: { [k: string]: string } = { h264: "H.264", hevc: "H.265", vp9: "VP9", av1: "AV1" };
-        if (fpsEl) fpsEl.textContent = fps_out ? fps_out.value : "0";
-        if (mbpsEl) mbpsEl.textContent = mbps.toFixed(1);
-        if (blEl) blEl.textContent = String(video_stream_stats.backlog_ms);
-        if (fmtEl) {
-            let ck = settings && settings.codec_family_input ? settings.codec_family_input.value : "h264";
-            let res = video && video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : "--";
-            fmtEl.textContent = `${codecMap[ck] || ck} · ${res}`;
-        }
-    }, 500);
+        let el = document.getElementById("side_bitrate");
+        if (el) el.textContent = mbps.toFixed(1) + " Mbps";
+    }, 1000);
 }
 
 function init() {
