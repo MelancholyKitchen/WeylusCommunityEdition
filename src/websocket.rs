@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc};
 use std::thread::{spawn, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::channel;
-use tracing::{error, trace, warn};
+use tracing::{error, info, trace, warn};
 
 use crate::capturable::{get_capturables, Capturable, Recorder};
 use crate::input::device::{InputDevice, InputDeviceType};
@@ -134,6 +134,9 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
                         }
                         MessageInbound::RestartVideo => {
                             self.video_sender.send(VideoCommands::Restart).unwrap()
+                        }
+                        MessageInbound::ClientLog(msg) => {
+                            info!(client_session = self.video_session_id, "Browser diag: {}", msg);
                         }
                         MessageInbound::ChooseCustomInputAreas => {
                             let (sender, receiver) = std::sync::mpsc::channel();

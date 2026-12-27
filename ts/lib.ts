@@ -13,6 +13,21 @@ enum LogLevel {
 let log_pre: HTMLPreElement;
 let log_level: LogLevel = LogLevel.ERROR;
 let no_log_messages: boolean = true;
+let log_socket_ref: WebSocket = null;
+let log_forward_recent: Map<string, number> = new Map();
+
+function forwardClientLog(msg: string) {
+    if (!log_socket_ref || log_socket_ref.readyState !== WebSocket.OPEN)
+        return;
+    let now = Date.now();
+    let last = log_forward_recent.get(msg) || 0;
+    if (now - last < 2000)
+        return;
+    log_forward_recent.set(msg, now);
+    try {
+        log_socket_ref.send(JSON.stringify({ "ClientLog": msg }));
+    } catch (_) { }
+}
 
 let fps_out: HTMLOutputElement;
 let frame_count = 0;
@@ -48,6 +63,9 @@ function run(level: string) {
 }
 
 function log(level: LogLevel, msg: string) {
+    // Forward diagnostic messages to server log (before local UI log_level filter) with dedup throttle.
+    if (level <= LogLevel.INFO)
+        forwardClientLog(LogLevel[level] + ": " + msg);
     if (level > log_level)
         return;
 
@@ -1182,8 +1200,7 @@ function handle_messages(
             try {
                 sourceBuffer.appendBuffer(queue.shift());
             } catch (err) {
-                log(LogLevel.DEBUG, "Error appending to sourceBuffer: " + err);
-                requestStreamRestart("appendBuffer failed");
+                log(LogLevel.ERROR, "appendBuffer exception: " + String(err) + " queueLeft=" + queue.length + " bufferedRanges=" + (sourceBuffer ? sourceBuffer.buffered.length : -1));
             }
         }
     }
@@ -1239,7 +1256,7 @@ function handle_messages(
                     return;
                 }
                 sourceBuffer.addEventListener("updateend", upd_buf);
-                sourceBuffer.addEventListener("error", () => log(LogLevel.ERROR, "SourceBuffer media error (MIME=" + mimeType + ")"));
+                sourceBuffer.addEventListener("error", (ev) => log(LogLevel.ERROR, "SourceBuffer media error (MIME=" + mimeType + ") event=" + String(ev && ev.type) + " video.error=" + (video.error ? video.error.code + ":" + video.error.message : "null") + " readyState=" + video.readyState + " videoSize=" + video.videoWidth + "x" + video.videoHeight));
                 upd_buf();
             };
             if (initMime)
@@ -1367,7 +1384,19 @@ function init() {
     let webSocket = new WebSocket(
         protocol + wsHost + ":" + wsPort + "/ws" + window.location.search
     );
+    log_socket_ref = webSocket;
     webSocket.binaryType = "arraybuffer";
+    webSocket.addEventListener("open", () => {
+        let ua = navigator.userAgent;
+        let hasMMS = !!window.ManagedMediaSource;
+        let hasMS = !!window.MediaSource;
+        let probes = ["avc1.4D401F", "avc1.4D4028", "avc1.640028", "avc1.4D403D", "avc1.42E01F"];
+        let res = probes.map((c) => {
+            let m = 'video/mp4; codecs="' + c + '"';
+            return c + "=" + (window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported(m) : "noMMS") + "/MS:" + (window.MediaSource ? window.MediaSource.isTypeSupported(m) : "noMS");
+        }).join(" ");
+        log(LogLevel.INFO, `ClientEnv UA=${ua} MMS=${hasMMS} MS=${hasMS} support=[${res}] plainMMS=${window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported("video/mp4") : "n/a"}`);
+    });
 
     debug_overlay = document.getElementById("debug_overlay");
     settings = new Settings(webSocket);

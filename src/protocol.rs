@@ -23,6 +23,7 @@ pub enum MessageInbound {
     ResumeVideo,
     RestartVideo,
     ChooseCustomInputAreas,
+    ClientLog(String),
 }
 
 #[derive(Serialize, Deserialize, Debug)]
