@@ -413,6 +413,7 @@ class Settings {
             this.pressure_gamma_output.value = Number(this.pressure_gamma_input.value).toFixed(2);
 
             this.custom_input_areas = settings["custom_input_areas"];
+            if (migrated) this.save_settings();
 
             if (this.checks.get("lefty").checked) {
                 this.settings.classList.add("lefty");
