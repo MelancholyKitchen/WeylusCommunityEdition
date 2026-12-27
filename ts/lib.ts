@@ -807,6 +807,109 @@ class Painter {
 let pointer_rect_cache: DOMRect = null;
 let pointer_rect_cache_target: Element = null;
 
+// Smooth, pressure-aware pen-tip halo with graceful fade-out (笔尖渐隐).
+const pen_cursor_fx = {
+    el: null as HTMLElement,
+    raf: 0,
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    size: 16,
+    targetSize: 16,
+    opacity: 0,
+    targetOpacity: 0,
+    lastEventMs: 0,
+    lastFrameMs: 0,
+    contact: false,
+    active: false,
+};
+
+function penCursorFrame(now: number) {
+    let st = pen_cursor_fx;
+    let dt = st.lastFrameMs > 0 ? Math.max(1, now - st.lastFrameMs) : 16;
+    st.lastFrameMs = now;
+    if (st.el && st.active) {
+        let idleMs = now - st.lastEventMs;
+        let idleLimit = st.contact ? 520 : 850;
+        if (idleMs > idleLimit)
+            st.targetOpacity = 0;
+
+        st.x += (st.targetX - st.x) * 0.45;
+        st.y += (st.targetY - st.y) * 0.45;
+        st.size += (st.targetSize - st.size) * 0.28;
+        if (st.targetOpacity >= st.opacity) {
+            st.opacity = Math.min(st.targetOpacity, st.opacity + dt / 120.0 * 0.25 + 0.03);
+        } else {
+            // Smooth ~450 ms linear fade-out once pen lifts or leaves.
+            st.opacity = Math.max(st.targetOpacity, st.opacity - (dt / 450.0) * 0.95);
+        }
+
+        if (st.opacity <= 0.01 && st.targetOpacity === 0) {
+            st.opacity = 0;
+            st.active = false;
+            st.el.style.opacity = "0";
+            st.el.style.display = "none";
+        } else {
+            let scale = st.size / 28.0;
+            st.el.style.transform = `translate3d(${st.x - 14}px, ${st.y - 14}px, 0) scale(${scale.toFixed(3)})`;
+            st.el.style.opacity = st.opacity.toFixed(3);
+        }
+    }
+    window.requestAnimationFrame(penCursorFrame);
+}
+
+function updatePenCursorVisual(event: PointerEvent, event_type: string) {
+    let st = pen_cursor_fx;
+    if (!st.el)
+        st.el = document.getElementById("pen_cursor");
+    if (!st.el)
+        return;
+    let cb = settings && settings.checks.get("pen_cursor_show");
+    if (cb && !cb.checked) {
+        st.active = false;
+        st.opacity = 0;
+        st.el.style.display = "none";
+        return;
+    }
+    if (event.pointerType !== "pen" && event.pointerType !== "mouse")
+        return;
+
+    let now = performance.now();
+    st.lastEventMs = now;
+    st.targetX = event.clientX;
+    st.targetY = event.clientY;
+    if (!st.active) {
+        st.x = st.targetX;
+        st.y = st.targetY;
+        st.opacity = 0;
+        st.size = st.targetSize;
+        st.el.style.display = "block";
+    }
+
+    if (event_type === "pointerleave" || event_type === "pointerout" || event_type === "pointercancel") {
+        st.contact = false;
+        st.targetOpacity = 0;
+    } else if (event_type === "pointerdown" || (event.buttons & 1) !== 0) {
+        st.contact = true;
+        let pr = isFinite(event.pressure) ? Math.max(0, Math.min(1, event.pressure)) : 0;
+        st.targetSize = 17 + pr * 17;
+        st.targetOpacity = 0.95;
+    } else if (event_type === "pointerup") {
+        st.contact = false;
+        st.targetSize = 14;
+        st.targetOpacity = 0.45;
+        st.lastEventMs = now - 200; // fade shortly after lift
+    } else {
+        st.contact = false;
+        st.targetSize = 14;
+        st.targetOpacity = event.pointerType === "pen" ? 0.55 : 0.75;
+    }
+    st.active = true;
+    if (!st.raf)
+        st.raf = window.requestAnimationFrame(penCursorFrame);
+}
+
 class PointerHandler {
     webSocket: WebSocket;
     penContactIds: Set<number>;
@@ -872,29 +975,7 @@ class PointerHandler {
     }
 
     updatePenCursor(event: PointerEvent, event_type: string) {
-        let el = document.getElementById("pen_cursor");
-        if (!el)
-            return;
-        let cb = settings && settings.checks.get("pen_cursor_show");
-        if (cb && !cb.checked) {
-            el.style.display = "none";
-            return;
-        }
-        if (event.pointerType !== "pen" && event.pointerType !== "mouse") {
-            if (event.pointerType === "touch")
-                el.style.display = "none";
-            return;
-        }
-        if (event_type === "pointerleave" || event_type === "pointerout" || event_type === "pointercancel") {
-            el.style.display = "none";
-            return;
-        }
-        let pr = isFinite(event.pressure) ? Math.max(0, Math.min(1, event.pressure)) : 0;
-        let size = Math.round(14 + pr * 36);
-        el.style.width = size + "px";
-        el.style.height = size + "px";
-        el.style.transform = `translate3d(${event.clientX - size / 2}px, ${event.clientY - size / 2}px, 0)`;
-        el.style.display = "block";
+        updatePenCursorVisual(event, event_type);
     }
 
     onEvent(event: PointerEvent, event_type: string) {
