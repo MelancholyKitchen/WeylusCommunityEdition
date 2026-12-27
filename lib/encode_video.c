@@ -671,7 +671,9 @@ void open_video(VideoContext* ctx, Error* err)
 			else if (kind == 1)
 			{
 				av_opt_set(ctx->c->priv_data, "preset", "p1", 0);
-				av_opt_set(ctx->c->priv_data, "rc", "cbr", 0);
+				// VBR avoids strict-CBR filler_data (NAL type 12) padding, which Safari MSE rejects with code=3.
+				av_opt_set(ctx->c->priv_data, "rc", "vbr", 0);
+				av_opt_set(ctx->c->priv_data, "forced-idr", "1", 0);
 				av_opt_set(ctx->c->priv_data, "delay", "0", 0);
 				av_opt_set(ctx->c->priv_data, "rc-lookahead", "0", 0);
 				if (fam == 0)
@@ -924,6 +926,45 @@ void destroy_video_encoder(VideoContext* ctx)
 	free(ctx);
 }
 
+// Strip filler_data NAL units (type 12) from validated 4-byte AVCC packets in place.
+// H.264 filler data carries no picture info and causes Safari hardware MSE decode failures (code=3).
+static void strip_filler_nals_avcc(AVPacket* pkt)
+{
+	if (!pkt || !pkt->data || pkt->size < 5)
+		return;
+	uint8_t* d = pkt->data;
+	int size = pkt->size;
+
+	// Validate the entire packet is cleanly formatted 4-byte length-prefixed NAL units first.
+	int scan = 0;
+	while (scan + 4 <= size)
+	{
+		uint32_t nl = ((uint32_t)d[scan] << 24) | ((uint32_t)d[scan + 1] << 16) |
+			((uint32_t)d[scan + 2] << 8) | (uint32_t)d[scan + 3];
+		if (nl == 0 || (uint64_t)scan + 4 + nl > (uint64_t)size)
+			return;
+		scan += 4 + (int)nl;
+	}
+	if (scan != size)
+		return;
+
+	int in_pos = 0;
+	int out_pos = 0;
+	while (in_pos + 4 <= size)
+	{
+		uint32_t nl = ((uint32_t)d[in_pos] << 24) | ((uint32_t)d[in_pos + 1] << 16) |
+			((uint32_t)d[in_pos + 2] << 8) | (uint32_t)d[in_pos + 3];
+		int nal_type = d[in_pos + 4] & 0x1f;
+		if (nal_type != 12)
+		{
+			memmove(d + out_pos, d + in_pos, 4 + (int)nl);
+			out_pos += 4 + (int)nl;
+		}
+		in_pos += 4 + (int)nl;
+	}
+	pkt->size = out_pos;
+}
+
 void encode_video_frame(VideoContext* ctx, int millis, Error* err)
 {
 	int ret;
@@ -965,6 +1006,8 @@ void encode_video_frame(VideoContext* ctx, int millis, Error* err)
 			ERROR(err, 1, "Error during encoding");
 		}
 
+		if (ctx->codec_family == 0)
+			strip_filler_nals_avcc(ctx->pkt);
 		av_packet_rescale_ts(ctx->pkt, ctx->c->time_base, ctx->st->time_base);
 		av_write_frame(ctx->oc, ctx->pkt);
 		av_packet_unref(ctx->pkt);
