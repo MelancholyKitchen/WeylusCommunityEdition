@@ -301,6 +301,23 @@ try {
     [Environment]::SetEnvironmentVariable("CARGO_TARGET_DIR", $cargoRoot, "Process")
     Write-Output "Cargo target directory: $cargoRoot"
 
+    # Scrub absolute local user/workspace paths from panic strings and PDB metadata in release binaries.
+    $unitSep = [string][char]31
+    $userProf = $env:USERPROFILE
+    $userProfFwd = $userProf.Replace("\", "/")
+    $repoFwd = $RepoRoot.Replace("\", "/")
+    $cargoFwd = $cargoRoot.Replace("\", "/")
+    $encodedRustFlags = @(
+        "--remap-path-prefix=$userProf=/builder",
+        "--remap-path-prefix=$userProfFwd=/builder",
+        "--remap-path-prefix=$RepoRoot=/workspace",
+        "--remap-path-prefix=$repoFwd=/workspace",
+        "--remap-path-prefix=$cargoRoot=/cargo-target",
+        "--remap-path-prefix=$cargoFwd=/cargo-target",
+        "-Clink-arg=/PDBALTPATH:%_PDB%"
+    ) -join $unitSep
+    [Environment]::SetEnvironmentVariable("CARGO_ENCODED_RUSTFLAGS", $encodedRustFlags, "Process")
+
     [Environment]::SetEnvironmentVariable("WEYLUS_FFMPEG_DIR", $resolvedFfmpeg, "Process")
     Set-ProcessEnvPrepend "INCLUDE" (Join-Path $resolvedFfmpeg "include")
     Set-ProcessEnvPrepend "LIB" (Join-Path $resolvedFfmpeg "lib")
