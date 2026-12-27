@@ -36,6 +36,12 @@ enum VideoCommands {
     Restart,
 }
 
+// Desktop Duplication on some drivers (and virtual display adapters) only permits one active
+// duplication per output at a time. The most recently configured client owns screen capture; older
+// clients release their recorder and pause streaming instead of fighting over DuplicateOutput.
+static NEXT_VIDEO_SESSION_ID: AtomicUsize = AtomicUsize::new(1);
+static ACTIVE_VIDEO_SESSION_ID: AtomicUsize = AtomicUsize::new(0);
+
 fn send_message<S>(sender: &mut S, message: MessageOutbound)
 where
     S: WeylusSender,
@@ -57,6 +63,7 @@ pub struct WeylusClientHandler<S, R, FnUInput> {
     capture_cursor: bool,
     client_name: Option<String>,
     video_thread: JoinHandle<()>,
+    video_session_id: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -79,11 +86,12 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
         S: WeylusSender + Clone + Send + Sync + 'static,
     {
         let (video_sender, video_receiver) = mpsc::channel::<VideoCommands>();
+        let video_session_id = NEXT_VIDEO_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let video_thread = {
             let sender = sender.clone();
             // offload creating the videostream to another thread to avoid blocking the thread that
             // is receiving messages from the websocket
-            spawn(move || handle_video(video_receiver, sender, config.encoder_options))
+            spawn(move || handle_video(video_receiver, sender, config.encoder_options, video_session_id))
         };
 
         Self {
@@ -98,6 +106,7 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
             capture_cursor: false,
             client_name: None,
             video_thread,
+            video_session_id,
         }
     }
 
@@ -284,6 +293,7 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
                     .map(|d| d.set_capturable(capturable.clone()));
             }
 
+            ACTIVE_VIDEO_SESSION_ID.store(self.video_session_id, Ordering::Relaxed);
             self.video_sender
                 .send(VideoCommands::Start(VideoConfig {
                     capturable,
@@ -342,6 +352,7 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
     receiver: mpsc::Receiver<VideoCommands>,
     mut sender: S,
     encoder_options: EncoderOptions,
+    video_session_id: usize,
 ) {
     const EFFECTIVE_INFINITY: Duration = Duration::from_secs(3600 * 24 * 365 * 200);
     const MAX_PENDING_VIDEO_MESSAGES: usize = 3;
@@ -367,8 +378,15 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
 
         match receiver.recv_timeout(wait_timeout) {
             Ok(VideoCommands::Start(config)) => {
+                if ACTIVE_VIDEO_SESSION_ID.load(Ordering::Relaxed) != video_session_id {
+                    trace!("Ignoring stale Start for non-owner video session {}", video_session_id);
+                    continue;
+                }
                 // Drop old recorder before creating a new one (required by PipeWire and DXGI).
                 recorder = None;
+                video_encoder = None;
+                // Give any previous owner's video thread a tick to release its DXGI duplication.
+                std::thread::sleep(Duration::from_millis(80));
                 max_width = config.max_width.max(2);
                 max_height = config.max_height.max(2);
                 frame_duration = frame_interval(config.frame_rate);
@@ -405,6 +423,15 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
             }
             Err(RecvTimeoutError::Timeout) => {
                 if paused {
+                    continue;
+                }
+                if ACTIVE_VIDEO_SESSION_ID.load(Ordering::Relaxed) != video_session_id {
+                    if recorder.is_some() || video_encoder.is_some() {
+                        trace!("Video session {} yielding capture ownership", video_session_id);
+                    }
+                    recorder = None;
+                    video_encoder = None;
+                    active_config = None;
                     continue;
                 }
                 advance_deadline(&mut next_frame_at, frame_duration);

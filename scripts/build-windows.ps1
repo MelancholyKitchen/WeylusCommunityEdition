@@ -361,6 +361,25 @@ try {
         Invoke-SmokeChecks $stagedExe $originalPath
     }
 
+    # Also mirror to LocalAppData outside the repository: endpoint security software can block
+    # CreateSyntheticPointerDevice for executables located inside <workspace>.
+    $mirrorDir = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Weylus\dist\$profileName"
+    $mirrorExe = Join-Path $mirrorDir "weylus.exe"
+    $runningMirror = @(Get-Process weylus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $mirrorExe })
+    if ($runningMirror.Count -gt 0) {
+        Write-Warning "Skipping mirror update because $mirrorExe is running. Stop it to update."
+    } else {
+        New-Item -ItemType Directory -Force -Path $mirrorDir | Out-Null
+        Copy-Item -LiteralPath $builtExe -Destination $mirrorExe -Force
+        Get-ChildItem -LiteralPath $ffmpegBin -Filter "*.dll" | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $mirrorDir $_.Name) -Force
+        }
+        if (Test-Path -LiteralPath $ffmpegLicense) {
+            Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $mirrorDir "FFmpeg-LICENSE.txt") -Force
+        }
+        Write-Output "RUNNABLE_MIRROR=$mirrorDir (recommended to launch from here outside workspace)"
+    }
+
     Write-Output "SUCCESS: staged executable and DLLs at $stagingOut"
 } finally {
     Pop-Location

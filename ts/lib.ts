@@ -1092,8 +1092,27 @@ function evaluateVideoCatchUp(
         playbackRate: rate,
         targetTime: target,
         backlogMs: Math.round(backlogSec * 1000),
-        shouldRestart: queuedSegments > 60 || backlogSec > 2.5,
+        // Never restart on playback backlog alone (hard seek handles that). Restarting while a
+        // browser is still decoding causes an endless encoder-recreation loop.
+        shouldRestart: queuedSegments > 80,
     };
+}
+
+// Extract exact H.264 SPS profile/compatibility/level from MP4 avcC box (e.g. avc1.4D401F).
+function extractAvcCodecString(bytes: Uint8Array): string {
+    for (let i = 0; i + 8 <= bytes.length; i++) {
+        if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {
+            let version = bytes[i + 4];
+            let profile = bytes[i + 5];
+            let compat = bytes[i + 6];
+            let level = bytes[i + 7];
+            if (version === 1 && profile > 0 && level > 0) {
+                const h = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
+                return "avc1." + h(profile) + h(compat) + h(level);
+            }
+        }
+    }
+    return null;
 }
 
 let video_stream_stats = {
@@ -1118,6 +1137,8 @@ function handle_messages(
     let streamGen = 0;
     let lastSeekMs = -100000;
     let lastRestartMs = -100000;
+    let initMime: string = null;
+    let attachSourceBuffer: (() => void) = null;
     let backlogOut = document.getElementById("buffer_latency") as HTMLOutputElement;
     const MAX_RETAINED_BEHIND_SEC = 4.0;
 
@@ -1167,10 +1188,17 @@ function handle_messages(
         }
     }
 
+    video.onerror = () => {
+        let code = video.error ? video.error.code : -1;
+        let msg = video.error ? video.error.message : "unknown";
+        log(LogLevel.ERROR, `HTMLVideoElement decode error code=${code} message=${msg}`);
+    };
+
     function start_new_stream() {
         streamGen += 1;
         let gen = streamGen;
         queue = [];
+        initMime = null;
         sourceBuffer = null;
         if (mediaSource != null && mediaSource.readyState == "open") {
             try { mediaSource.endOfStream(); } catch (_) { }
@@ -1188,18 +1216,34 @@ function handle_messages(
         nextSource.addEventListener("sourceopen", (_) => {
             if (gen != streamGen || mediaSource != nextSource || nextSource.readyState != "open")
                 return;
-            let mimeType = 'video/mp4; codecs="avc1.4D403D"';
-            if (!MS.isTypeSupported(mimeType))
-                mimeType = "video/mp4";
-            try {
-                sourceBuffer = nextSource.addSourceBuffer(mimeType);
-            } catch (err) {
-                requestStreamRestart("addSourceBuffer failed: " + err);
-                return;
-            }
-            sourceBuffer.addEventListener("updateend", upd_buf);
-            sourceBuffer.addEventListener("error", () => requestStreamRestart("SourceBuffer error"));
-            upd_buf();
+            attachSourceBuffer = () => {
+                if (sourceBuffer != null || !initMime || gen != streamGen || nextSource.readyState != "open")
+                    return;
+                let candidates = [
+                    'video/mp4; codecs="' + initMime + '"',
+                    'video/mp4; codecs="avc1.4D401F"',
+                    'video/mp4; codecs="avc1.42E01F"',
+                    "video/mp4",
+                ];
+                let mimeType = candidates[0];
+                if (typeof MS.isTypeSupported === "function") {
+                    let supported = candidates.filter((c) => MS.isTypeSupported(c));
+                    if (supported.length > 0)
+                        mimeType = supported[0];
+                }
+                try {
+                    sourceBuffer = nextSource.addSourceBuffer(mimeType);
+                    log(LogLevel.INFO, "MSE addSourceBuffer MIME: " + mimeType + " (avcC=" + initMime + ")");
+                } catch (err) {
+                    log(LogLevel.ERROR, "addSourceBuffer failed for " + mimeType + ": " + err);
+                    return;
+                }
+                sourceBuffer.addEventListener("updateend", upd_buf);
+                sourceBuffer.addEventListener("error", () => log(LogLevel.ERROR, "SourceBuffer media error (MIME=" + mimeType + ")"));
+                upd_buf();
+            };
+            if (initMime)
+                attachSourceBuffer();
         });
     }
 
@@ -1207,7 +1251,7 @@ function handle_messages(
     let catchupTimer = window.setInterval(() => {
         if (sourceBuffer == null || mediaSource == null || mediaSource.readyState != "open")
             return;
-        if (video.paused || document.hidden)
+        if (video.paused || document.hidden || video.readyState < 2)
             return;
         let ranges = sourceBuffer.buffered;
         if (ranges.length == 0)
@@ -1240,7 +1284,7 @@ function handle_messages(
             }
         }
         if (decision.shouldRestart)
-            requestStreamRestart("backlog threshold exceeded");
+            requestStreamRestart("MSE append queue stalled");
     }, 100);
     window.addEventListener("unload", () => window.clearInterval(catchupTimer), { once: true });
 
@@ -1270,9 +1314,19 @@ function handle_messages(
             return;
         }
 
-        // Video fragment: append in order (H.264 reference chain stays intact).
+        // Video fragment: derive exact codec string from the MP4 init segment before creating SourceBuffer.
+        if (!initMime) {
+            let bytes = event.data instanceof Uint8Array ? event.data : new Uint8Array(event.data);
+            let codec = extractAvcCodecString(bytes);
+            if (codec) {
+                initMime = codec;
+                if (attachSourceBuffer)
+                    attachSourceBuffer();
+            }
+        }
+        // Append in order (H.264 reference chain stays intact).
         queue.push(event.data);
-        if (queue.length > 60)
+        if (queue.length > 80)
             requestStreamRestart("pending MSE append queue too large");
         upd_buf();
         frame_count += 1;
