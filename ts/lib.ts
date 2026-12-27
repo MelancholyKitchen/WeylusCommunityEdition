@@ -1306,9 +1306,12 @@ function init() {
     check_apis();
 
     let protocol = document.location.protocol == "https:" ? "wss://" : "ws://";
+    let wsHost = window.location.hostname;
+    if (wsHost.indexOf(":") >= 0 && wsHost.charAt(0) != "[")
+        wsHost = "[" + wsHost + "]";
+    let wsPort = window.location.port || (document.location.protocol == "https:" ? "443" : "80");
     let webSocket = new WebSocket(
-        protocol + window.location.hostname + ":" +
-        window.location.port + "/ws" + window.location.search
+        protocol + wsHost + ":" + wsPort + "/ws" + window.location.search
     );
     webSocket.binaryType = "arraybuffer";
 
