@@ -9,7 +9,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
     <link rel="stylesheet" href="style.css?v=fade1">
-    <script src="lib.js?v=codecs1"></script>
+    <script src="lib.js?v=p3a"></script>
     <script>
         run("{{log_level}}");
     </script>
@@ -85,6 +85,10 @@
                         value="0" /></label>
                 <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>防手掌误触（手写笔优先）</span></label>
                 <label><input type="checkbox" id="pen_cursor_show" checked /> <span>显示笔尖位置光标</span></label>
+                <label><input type="checkbox" id="show_toolbar" checked /> <span>显示悬浮快捷工具栏</span></label>
+                <label><input type="checkbox" id="show_hud" checked /> <span>显示状态 HUD 浮层</span></label>
+                <label><input type="checkbox" id="gesture_enabled" /> <span>启用手势映射（双指缩放/平移）</span></label>
+                <label><input type="checkbox" id="gesture_tap_undo" /> <span>双指轻点触发撤销（需开启手势）</span></label>
                 <label>压感曲线：
                     <select id="pressure_curve">
                         <option value="linear">线性（标准）</option>
@@ -119,6 +123,42 @@
                     <pre class="log" id="log" />
                 </label>
             </section>
+        </div>
+    </div>
+
+    <div id="conn_banner" class="conn-banner hide">
+        <span id="conn_banner_text">正在连接…</span>
+        <button id="btn_reconnect_now" type="button">立即重连</button>
+    </div>
+
+    <div id="floating_toolbar" class="p3-panel toolbar">
+        <div id="tb_head" class="p3-head">
+            <span class="p3-title">快捷栏</span>
+            <span class="p3-head-btns">
+                <button id="tb_collapse" type="button" title="收起/展开">－</button>
+                <button id="tb_hide" type="button" title="隐藏">×</button>
+            </span>
+        </div>
+        <div id="tb_body" class="tb-body">
+            <button type="button" class="tb-btn" data-action="undo">撤销</button>
+            <button type="button" class="tb-btn" data-action="redo">重做</button>
+            <button type="button" class="tb-btn" data-action="brush">画笔</button>
+            <button type="button" class="tb-btn" data-action="eraser">橡皮</button>
+            <button type="button" class="tb-btn tb-mod" data-mod="Shift">Shift</button>
+            <button type="button" class="tb-btn tb-mod" data-mod="Ctrl">Ctrl</button>
+            <button type="button" class="tb-btn tb-mod" data-mod="Alt">Alt</button>
+        </div>
+    </div>
+
+    <div id="p3_hud" class="p3-panel hud">
+        <div id="hud_head" class="p3-head">
+            <span class="p3-title">状态</span>
+            <button id="hud_collapse" type="button" title="收起/展开">－</button>
+        </div>
+        <div id="hud_body" class="hud-body">
+            <div>FPS：<span id="hud_fps">0</span> · 码率：<span id="hud_mbps">0.0</span>M</div>
+            <div>缓冲：<span id="hud_backlog">0</span> ms</div>
+            <div id="hud_fmt">H.264 · --</div>
         </div>
     </div>
 </body>

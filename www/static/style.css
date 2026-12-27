@@ -234,3 +234,128 @@ label input:disabled + span {
 #debug_overlay span.updated {
     color: darkgreen;
 }
+
+/* --- Phase 3: connection banner, floating toolbar and HUD --- */
+.conn-banner {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(180, 45, 45, 0.94);
+    color: #fff;
+    font-size: 12.5px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+    touch-action: none;
+}
+.conn-banner.connecting {
+    background: rgba(10, 110, 210, 0.94);
+}
+.conn-banner button {
+    border: none;
+    border-radius: 999px;
+    padding: 4px 10px;
+    background: #fff;
+    color: #1e293b;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.p3-panel {
+    position: fixed;
+    z-index: 950;
+    background: rgba(20, 28, 44, 0.86);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-family: sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+.toolbar {
+    left: 12px;
+    top: 14px;
+    width: 192px;
+}
+.hud {
+    left: 12px;
+    bottom: 14px;
+    min-width: 150px;
+    font-size: 12px;
+}
+.p3-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    cursor: move;
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 11px 11px 0 0;
+    font-size: 12px;
+}
+.p3-title {
+    pointer-events: none;
+}
+.p3-head button {
+    background: transparent;
+    color: #cbd5e1;
+    border: none;
+    font-size: 14px;
+    padding: 0 5px;
+    cursor: pointer;
+}
+.p3-head-btns {
+    display: flex;
+    gap: 2px;
+}
+.p3-panel.collapsed .p3-head {
+    border-radius: 11px;
+}
+.p3-panel.collapsed .p3-head .p3-title {
+    display: none;
+}
+.tb-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+}
+.tb-btn {
+    flex: 1 1 78px;
+    padding: 10px 4px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(30, 41, 59, 0.92);
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.tb-btn.tb-mod {
+    flex: 1 1 50px;
+    padding: 8px 2px;
+    font-size: 12px;
+}
+.tb-btn.tb-active {
+    background: rgba(10, 132, 255, 0.85);
+    border-color: #60a5fa;
+    color: #ffffff;
+    box-shadow: 0 0 8px rgba(10, 132, 255, 0.5);
+}
+.tb-btn.tb-tap {
+    filter: brightness(1.35);
+}
+.hud-body {
+    padding: 7px 10px 9px;
+    line-height: 1.55;
+    white-space: nowrap;
+}

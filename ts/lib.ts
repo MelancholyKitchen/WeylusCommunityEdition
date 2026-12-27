@@ -14,6 +14,12 @@ let log_pre: HTMLPreElement;
 let log_level: LogLevel = LogLevel.ERROR;
 let no_log_messages: boolean = true;
 let log_socket_ref: WebSocket = null;
+let currentSocket: WebSocket = null;
+let pointerHandlerInst: PointerHandler = null;
+let keyboardHandlerInst: KeyboardHandler = null;
+let latchedMods: string[] = [];
+let hudByteTotal = 0;
+let gestureReleaseHook: (() => void) = null;
 let log_forward_recent: Map<string, number> = new Map();
 
 function forwardClientLog(msg: string) {
@@ -105,6 +111,42 @@ function frame_rate_scale_inv(x: number) {
 
 // Numeric preset: 0 = native (capped at 4K without upscaling on server), 1920/1280/2560 = 16:9 box limits.
 // Server computes min(maxW/w, maxH/h) and preserves source aspect ratio, never stretching.
+function wsSendSafe(sock: WebSocket, payload: string): boolean {
+    if (!sock || sock.readyState !== WebSocket.OPEN)
+        return false;
+    try {
+        sock.send(payload);
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+// Exponential backoff with a 15s ceiling (pure for Node unit testing).
+function reconnectBackoffDelayMs(attempt: number): number {
+    if (!isFinite(attempt) || attempt < 0)
+        attempt = 0;
+    return Math.min(15000, Math.round(1000 * Math.pow(1.8, attempt)));
+}
+
+// Pure two-pointer pinch and pan delta computation.
+function computePinchPan(prev: { cx: number, cy: number, dist: number }, next: { cx: number, cy: number, dist: number }) {
+    return {
+        scale: prev.dist > 0 ? next.dist / prev.dist : 1,
+        dx: next.cx - prev.cx,
+        dy: next.cy - prev.cy,
+    };
+}
+
+// Modifiers already physically held by toolbar latch should not be pressed/released again by type_char.
+function shortcutModifierFlags(spec: { ctrl?: boolean, shift?: boolean, alt?: boolean }, latched: string[]) {
+    return {
+        ctrl: !!spec.ctrl && latched.indexOf("Ctrl") < 0,
+        shift: !!spec.shift && latched.indexOf("Shift") < 0,
+        alt: !!spec.alt && latched.indexOf("Alt") < 0,
+    };
+}
+
 function calc_max_video_resolution(preset: number) {
     switch (preset) {
         case 0: return [3840, 2160];
@@ -263,9 +305,9 @@ class Settings {
             document.getElementById("canvas").classList.toggle("vanish", enabled);
             this.save_settings();
             if (enabled) {
-                this.webSocket.send('"ResumeVideo"');
+                wsSendSafe(this.webSocket, '"ResumeVideo"');
             } else {
-                this.webSocket.send('"PauseVideo"');
+                wsSendSafe(this.webSocket, '"PauseVideo"');
             }
         }
 
@@ -299,9 +341,9 @@ class Settings {
         this.client_name_input.onchange = upd_server_config;
         this.frame_rate_input.onchange = upd_server_config;
 
-        document.getElementById("refresh").onclick = () => this.webSocket.send('"GetCapturableList"');
+        document.getElementById("refresh").onclick = () => wsSendSafe(this.webSocket, '"GetCapturableList"');
         document.getElementById("custom_input_areas").onclick = () => {
-            this.webSocket.send('"ChooseCustomInputAreas"');
+            wsSendSafe(this.webSocket, '"ChooseCustomInputAreas"');
         };
         this.capturable_select.onchange = () => this.send_server_config();
     }
@@ -337,7 +379,7 @@ class Settings {
         config["frame_rate"] = frame_rate_scale(this.frame_rate_input.valueAsNumber);
         if (this.client_name_input.value)
             config["client_name"] = this.client_name_input.value;
-        this.webSocket.send(JSON.stringify({ "Config": config }));
+        wsSendSafe(this.webSocket, JSON.stringify({ "Config": config }));
     }
 
     save_settings() {
@@ -506,7 +548,7 @@ class Settings {
         } else
             this.checks.get("enable_video").disabled = false;
         if (settings)
-            new PointerHandler(this.webSocket);
+            ensureInputHandlers(this.webSocket);
     }
 
     video_enabled(): boolean {
@@ -986,6 +1028,17 @@ class PointerHandler {
     suppressedTouchIds: Set<number>;
     queuedMove: { event: PointerEvent, rect: DOMRect } | null;
     moveFramePending: boolean;
+    gestureTouches: Map<number, { x: number, y: number }>;
+    gestureSuppressedIds: Set<number>;
+    gestureActive: boolean;
+    gesturePrev: { cx: number, cy: number, dist: number } | null;
+    gestureStartMs: number;
+    gestureMovePx: number;
+    pinchAccum: number;
+    panXAccum: number;
+    panYAccum: number;
+    gestureFramePending: boolean;
+    gestureCtrlHeld: boolean;
 
     constructor(webSocket: WebSocket) {
         let video = document.getElementById("video");
@@ -997,6 +1050,18 @@ class PointerHandler {
         this.suppressedTouchIds = new Set();
         this.queuedMove = null;
         this.moveFramePending = false;
+        this.gestureTouches = new Map();
+        this.gestureSuppressedIds = new Set();
+        this.gestureActive = false;
+        this.gesturePrev = null;
+        this.gestureStartMs = 0;
+        this.gestureMovePx = 0;
+        this.pinchAccum = 1;
+        this.panXAccum = 0;
+        this.panYAccum = 0;
+        this.gestureFramePending = false;
+        this.gestureCtrlHeld = false;
+        gestureReleaseHook = () => this.endGestureCleanup();
         pointer_rect_cache = null;
         pointer_rect_cache_target = null;
 
@@ -1041,21 +1106,149 @@ class PointerHandler {
 
         for (let elem of [video, canvas]) {
             elem.onwheel = (e) => {
-                this.webSocket.send(JSON.stringify({ "WheelEvent": new WEvent(e) }));
+                wsSendSafe(currentSocket || this.webSocket, JSON.stringify({ "WheelEvent": new WEvent(e) }));
             }
         }
+    }
+
+    gestureEnabledFlag(): boolean {
+        return !!(settings && settings.checks.get("gesture_enabled") && settings.checks.get("gesture_enabled").checked);
+    }
+
+    gesturePair() {
+        let vals = Array.from(this.gestureTouches.values());
+        let a = vals[0], b = vals[1];
+        return {
+            cx: (a.x + b.x) / 2,
+            cy: (a.y + b.y) / 2,
+            dist: Math.hypot(a.x - b.x, a.y - b.y),
+        };
+    }
+
+    setGestureCtrlHold(hold: boolean) {
+        if (hold === this.gestureCtrlHeld)
+            return;
+        this.gestureCtrlHeld = hold;
+        sendModKeyEvent(hold ? "down" : "up", "ControlLeft", "Control");
+    }
+
+    endGestureCleanup() {
+        this.setGestureCtrlHold(false);
+        this.gestureActive = false;
+        this.gesturePrev = null;
+        this.gestureTouches.clear();
+        this.gestureSuppressedIds.clear();
+        this.pinchAccum = 1;
+        this.panXAccum = 0;
+        this.panYAccum = 0;
+    }
+
+    flushGestureNow() {
+        let sock = currentSocket || this.webSocket;
+        if (this.pinchAccum > 1.015 || this.pinchAccum < 0.985) {
+            this.setGestureCtrlHold(true);
+            let dy = Math.round((this.pinchAccum - 1) * 260);
+            if (dy !== 0)
+                wsSendSafe(sock, JSON.stringify({ "WheelEvent": { dx: 0, dy: dy, timestamp: Math.floor(Date.now()) } }));
+        } else if (Math.abs(this.panXAccum) > 2 || Math.abs(this.panYAccum) > 2) {
+            this.setGestureCtrlHold(false);
+            let dx = Math.round(-this.panXAccum);
+            let dy = Math.round(-this.panYAccum);
+            wsSendSafe(sock, JSON.stringify({ "WheelEvent": { dx: dx, dy: dy, timestamp: Math.floor(Date.now()) } }));
+        }
+        this.pinchAccum = 1;
+        this.panXAccum = 0;
+        this.panYAccum = 0;
+    }
+
+    // Returns true when the touch is handled by gesture mapping and must not be injected as touch to Windows.
+    handleGestureTouch(event: PointerEvent, event_type: string, now: number): boolean {
+        let isTerm = (event_type == "pointerup" || event_type == "pointercancel" || event_type == "pointerleave" || event_type == "pointerout");
+        if (!isTerm && (event_type == "pointerdown" || this.gestureTouches.has(event.pointerId))) {
+            this.gestureTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        }
+        let penIdle = this.penContactIds.size === 0 && now >= this.penHoldUntilMs;
+        let inGesture = this.gestureEnabledFlag() && (this.gestureActive || this.gestureSuppressedIds.has(event.pointerId) || (this.gestureTouches.size >= 2 && penIdle));
+        if (inGesture) {
+            this.gestureSuppressedIds.add(event.pointerId);
+            if (isTerm) {
+                let wasTwo = this.gestureTouches.size >= 2;
+                this.gestureTouches.delete(event.pointerId);
+                this.gestureSuppressedIds.delete(event.pointerId);
+                if (this.gestureActive && this.gestureTouches.size < 2) {
+                    this.flushGestureNow();
+                    this.setGestureCtrlHold(false);
+                    if (wasTwo && settings.checks.get("gesture_tap_undo") && settings.checks.get("gesture_tap_undo").checked
+                        && (now - this.gestureStartMs) < 300 && this.gestureMovePx < 22) {
+                        sendShortcutAction("KeyZ", "z", { ctrl: true });
+                    }
+                    this.gestureActive = false;
+                    this.gesturePrev = null;
+                    this.pinchAccum = 1;
+                    this.panXAccum = 0;
+                    this.panYAccum = 0;
+                }
+                return true;
+            }
+            if (this.gestureTouches.size >= 2 && penIdle) {
+                let cur = this.gesturePair();
+                if (!this.gestureActive) {
+                    this.gestureActive = true;
+                    this.gestureStartMs = now;
+                    this.gestureMovePx = 0;
+                    this.gesturePrev = cur;
+                    this.pinchAccum = 1;
+                    this.panXAccum = 0;
+                    this.panYAccum = 0;
+                } else {
+                    let d = computePinchPan(this.gesturePrev, cur);
+                    this.pinchAccum *= d.scale;
+                    this.panXAccum += d.dx;
+                    this.panYAccum += d.dy;
+                    this.gestureMovePx += Math.hypot(d.dx, d.dy);
+                    this.gesturePrev = cur;
+                    if (!this.gestureFramePending) {
+                        this.gestureFramePending = true;
+                        window.requestAnimationFrame(() => { this.gestureFramePending = false; this.flushGestureNow(); });
+                    }
+                }
+            }
+            return true;
+        }
+        if (isTerm) {
+            this.gestureTouches.delete(event.pointerId);
+            this.gestureSuppressedIds.delete(event.pointerId);
+        }
+        return false;
     }
 
     flushPendingMove() {
         if (this.queuedMove) {
             let m = this.queuedMove;
             this.queuedMove = null;
-            if (this.webSocket.readyState == WebSocket.OPEN)
-                this.webSocket.send(
-                    JSON.stringify({
-                        "PointerEvent": new PEvent("pointermove", m.event, m.rect)
-                    })
-                );
+            wsSendSafe(currentSocket || this.webSocket, JSON.stringify({
+                "PointerEvent": new PEvent("pointermove", m.event, m.rect)
+            }));
+        }
+    }
+
+    // Re-bind DOM target handlers (fresh_canvas() may replace <canvas> in energysaving mode).
+    bindTargets() {
+        let v = document.getElementById("video");
+        let c = document.getElementById("canvas");
+        for (let el of [v, c]) {
+            if (!el) continue;
+            (el as HTMLElement).onpointerdown = (e) => this.onEvent(e as PointerEvent, "pointerdown");
+            (el as HTMLElement).onpointerup = (e) => this.onEvent(e as PointerEvent, "pointerup");
+            (el as HTMLElement).onpointercancel = (e) => this.onEvent(e as PointerEvent, "pointercancel");
+            (el as HTMLElement).onpointermove = (e) => this.onEvent(e as PointerEvent, "pointermove");
+            (el as HTMLElement).onpointerout = (e) => this.onEvent(e as PointerEvent, "pointerout");
+            (el as HTMLElement).onpointerleave = (e) => this.onEvent(e as PointerEvent, "pointerleave");
+            (el as HTMLElement).onpointerenter = (e) => this.onEvent(e as PointerEvent, "pointerenter");
+            (el as HTMLElement).onpointerover = (e) => this.onEvent(e as PointerEvent, "pointerover");
+            (el as HTMLElement).onwheel = (e) => {
+                wsSendSafe(currentSocket || this.webSocket, JSON.stringify({ "WheelEvent": new WEvent(e as WheelEvent) }));
+            };
         }
     }
 
@@ -1065,6 +1258,20 @@ class PointerHandler {
 
     onEvent(event: PointerEvent, event_type: string) {
         this.updatePenCursor(event, event_type);
+        if (event_type == "pointerdown") {
+            pointer_rect_cache = null;
+            try {
+                let t = event.target as Element;
+                if (t && t.setPointerCapture)
+                    t.setPointerCapture(event.pointerId);
+            } catch (_) { }
+        } else if (event_type == "pointerup" || event_type == "pointercancel") {
+            try {
+                let t = event.target as Element;
+                if (t && t.hasPointerCapture && t.hasPointerCapture(event.pointerId))
+                    t.releasePointerCapture(event.pointerId);
+            } catch (_) { }
+        }
         if (settings.checks.get("enable_debug_overlay").checked) {
             let props = [
                 "altKey",
@@ -1125,6 +1332,8 @@ class PointerHandler {
             }
         }
         let now = performance.now();
+        if (event.pointerType === "touch" && this.handleGestureTouch(event, event_type, now))
+            return;
         let palmEnabled = settings.checks.get("pen_palm_rejection") ? settings.checks.get("pen_palm_rejection").checked : true;
         if (event.pointerType == "pen") {
             let penContact = event_type == "pointerdown" || (event.buttons & 1) != 0 || event.pressure > 0;
@@ -1140,7 +1349,7 @@ class PointerHandler {
                 for (let [touchId, last] of this.activeTouches.entries()) {
                     let cancelEv = new PEvent("pointercancel", last.event, last.rect);
                     cancelEv.pressure = 0;
-                    this.webSocket.send(JSON.stringify({ "PointerEvent": cancelEv }));
+                    wsSendSafe(currentSocket || this.webSocket, JSON.stringify({ "PointerEvent": cancelEv }));
                     this.suppressedTouchIds.add(touchId);
                 }
                 this.activeTouches.clear();
@@ -1196,16 +1405,42 @@ class PointerHandler {
         } else {
             // Terminal/state-changing events must flush preceding movement first to preserve ordering.
             this.flushPendingMove();
-            this.webSocket.send(
-                JSON.stringify({
-                    "PointerEvent": new PEvent(event_type, event, rect)
-                })
-            );
+            wsSendSafe(currentSocket || this.webSocket, JSON.stringify({
+                "PointerEvent": new PEvent(event_type, event, rect)
+            }));
         }
         if (settings.visible) {
             settings.toggle();
         }
     }
+}
+
+function sendModKeyEvent(et: string, code: string, key: string) {
+    wsSendSafe(currentSocket, JSON.stringify({
+        "KeyboardEvent": { event_type: et, code: code, key: key, location: 1, alt: false, ctrl: false, shift: false, meta: false }
+    }));
+}
+
+function sendShortcutAction(code: string, key: string, spec: { ctrl?: boolean, shift?: boolean, alt?: boolean }) {
+    let f = shortcutModifierFlags(spec, latchedMods);
+    for (let et of ["down", "up"]) {
+        wsSendSafe(currentSocket, JSON.stringify({
+            "KeyboardEvent": { event_type: et, code: code, key: key, location: 1, alt: f.alt, ctrl: f.ctrl, shift: f.shift, meta: false }
+        }));
+    }
+}
+
+function ensureInputHandlers(ws: WebSocket) {
+    if (!pointerHandlerInst)
+        pointerHandlerInst = new PointerHandler(ws);
+    else {
+        pointerHandlerInst.webSocket = ws;
+        pointerHandlerInst.bindTargets();
+    }
+    if (!keyboardHandlerInst)
+        keyboardHandlerInst = new KeyboardHandler(ws);
+    else
+        keyboardHandlerInst.webSocket = ws;
 }
 
 class KEvent {
@@ -1270,7 +1505,7 @@ class KeyboardHandler {
     }
 
     onEvent(event: KeyboardEvent, event_type: string) {
-        this.webSocket.send(JSON.stringify({ "KeyboardEvent": new KEvent(event_type, event) }));
+        wsSendSafe(currentSocket || this.webSocket, JSON.stringify({ "KeyboardEvent": new KEvent(event_type, event) }));
         event.preventDefault();
         event.stopPropagation();
         return false;
@@ -1540,6 +1775,8 @@ function handle_messages(
     let lastProgressT = -1;
     let lastProgressWallMs = performance.now();
     let catchupTimer = window.setInterval(() => {
+        if (currentSocket !== webSocket)
+            return;
         let now = performance.now();
         if (video.currentTime > lastProgressT + 0.03) {
             lastProgressT = video.currentTime;
@@ -1600,6 +1837,8 @@ function handle_messages(
     }, 100);
     let diagChunks = 0, diagBytes = 0, diagAppended = 0;
     const heartbeatTimer = window.setInterval(() => {
+        if (currentSocket !== webSocket)
+            return;
         let actualOut = document.getElementById("actual_resolution");
         if (actualOut && video.videoWidth > 0 && video.videoHeight > 0) {
             actualOut.textContent = `${video.videoWidth} × ${video.videoHeight}（${formatAspectRatio(video.videoWidth, video.videoHeight)}）`;
@@ -1619,6 +1858,8 @@ function handle_messages(
     }, { once: true });
 
     webSocket.onmessage = (event: MessageEvent) => {
+        if (currentSocket !== webSocket)
+            return;
         if (typeof event.data == "string") {
             let msg = JSON.parse(event.data);
             if (typeof msg == "string") {
@@ -1657,6 +1898,7 @@ function handle_messages(
         // Append in order (H.264 reference chain stays intact); never auto-restart stream here.
         diagChunks += 1;
         diagBytes += event.data.byteLength || 0;
+        hudByteTotal += event.data.byteLength || 0;
         queue.push(event.data);
         upd_buf();
         frame_count += 1;
@@ -1686,38 +1928,205 @@ function check_apis() {
     }
 }
 
+function makeOverlayDraggable(panel: HTMLElement, handle: HTMLElement, storageKey: string) {
+    if (!panel || !handle)
+        return;
+    try {
+        let saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+        if (saved && isFinite(saved.x) && isFinite(saved.y)) {
+            panel.style.left = Math.max(0, Math.min(window.innerWidth - 60, saved.x)) + "px";
+            panel.style.top = Math.max(0, Math.min(window.innerHeight - 40, saved.y)) + "px";
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+        }
+    } catch (_) { }
+
+    handle.addEventListener("pointerdown", (e: PointerEvent) => {
+        if ((e.target as HTMLElement).tagName === "BUTTON")
+            return;
+        e.preventDefault();
+        e.stopPropagation();
+        let rect = panel.getBoundingClientRect();
+        let sx = e.clientX, sy = e.clientY, ox = rect.left, oy = rect.top;
+        let onMove = (ev: PointerEvent) => {
+            let nx = Math.max(0, Math.min(window.innerWidth - 56, ox + ev.clientX - sx));
+            let ny = Math.max(0, Math.min(window.innerHeight - 32, oy + ev.clientY - sy));
+            panel.style.left = nx + "px";
+            panel.style.top = ny + "px";
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+        };
+        let onUp = (ev: PointerEvent) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            try {
+                let r = panel.getBoundingClientRect();
+                localStorage.setItem(storageKey, JSON.stringify({ x: r.left, y: r.top }));
+            } catch (_) { }
+            try { handle.releasePointerCapture(ev.pointerId); } catch (_) { }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+        try { handle.setPointerCapture(e.pointerId); } catch (_) { }
+    });
+}
+
+const MOD_KEY_INFO: { [k: string]: { code: string, key: string } } = {
+    Shift: { code: "ShiftLeft", key: "Shift" },
+    Ctrl: { code: "ControlLeft", key: "Control" },
+    Alt: { code: "AltLeft", key: "Alt" },
+};
+
+function releaseAllLatchedModifiers(sendUp: boolean) {
+    for (let name of latchedMods.slice()) {
+        let info = MOD_KEY_INFO[name];
+        if (info && sendUp)
+            sendModKeyEvent("up", info.code, info.key);
+    }
+    latchedMods = [];
+    let mods = document.querySelectorAll(".tb-mod.tb-active");
+    mods.forEach((el) => el.classList.remove("tb-active"));
+}
+
+function setupP3Overlays() {
+    let toolbar = document.getElementById("floating_toolbar");
+    let hud = document.getElementById("p3_hud");
+    if (!toolbar || !hud)
+        return;
+
+    let applyVis = () => {
+        let tbCb = settings.checks.get("show_toolbar");
+        let hudCb = settings.checks.get("show_hud");
+        toolbar.style.display = !tbCb || tbCb.checked ? "block" : "none";
+        hud.style.display = !hudCb || hudCb.checked ? "block" : "none";
+    };
+    applyVis();
+
+    for (let id of ["show_toolbar", "show_hud", "gesture_tap_undo"]) {
+        let cb = settings.checks.get(id);
+        if (cb) cb.onchange = () => { settings.save_settings(); applyVis(); };
+    }
+    let geCb = settings.checks.get("gesture_enabled");
+    if (geCb) geCb.onchange = () => {
+        settings.save_settings();
+        if (!geCb.checked && gestureReleaseHook)
+            gestureReleaseHook();
+    };
+
+    let setupCollapse = (panel: HTMLElement, btnId: string, storeKey: string, body: HTMLElement) => {
+        let btn = document.getElementById(btnId) as HTMLButtonElement;
+        if (!btn) return;
+        try {
+            if (localStorage.getItem(storeKey) === "1") {
+                panel.classList.add("collapsed");
+                body.style.display = "none";
+                btn.textContent = "＋";
+            }
+        } catch (_) { }
+        btn.onpointerdown = (e) => { e.stopPropagation(); };
+        btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            let collapsed = panel.classList.toggle("collapsed");
+            body.style.display = collapsed ? "none" : "";
+            btn.textContent = collapsed ? "＋" : "－";
+            try { localStorage.setItem(storeKey, collapsed ? "1" : "0"); } catch (_) { }
+        };
+    };
+    setupCollapse(toolbar, "tb_collapse", "p3_tb_collapsed", document.getElementById("tb_body"));
+    setupCollapse(hud, "hud_collapse", "p3_hud_collapsed", document.getElementById("hud_body"));
+
+    makeOverlayDraggable(toolbar, document.getElementById("tb_head"), "p3_tb_pos");
+    makeOverlayDraggable(hud, document.getElementById("hud_head"), "p3_hud_pos");
+
+    for (let evType of ["pointerdown", "pointerup", "pointermove", "pointercancel"]) {
+        toolbar.addEventListener(evType, (e) => e.stopPropagation());
+        hud.addEventListener(evType, (e) => e.stopPropagation());
+    }
+
+    let tbHideBtn = document.getElementById("tb_hide") as HTMLButtonElement;
+    if (tbHideBtn) tbHideBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        let cb = settings.checks.get("show_toolbar");
+        if (cb) { cb.checked = false; settings.save_settings(); }
+        applyVis();
+    };
+
+    let specs: { [k: string]: { code: string, key: string, ctrl?: boolean, shift?: boolean } } = {
+        undo: { code: "KeyZ", key: "z", ctrl: true },
+        redo: { code: "KeyZ", key: "z", ctrl: true, shift: true },
+        brush: { code: "KeyB", key: "b" },
+        eraser: { code: "KeyE", key: "e" },
+    };
+    toolbar.querySelectorAll(".tb-btn").forEach((node) => {
+        let b = node as HTMLButtonElement;
+        b.onpointerdown = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            b.classList.add("tb-tap");
+            window.setTimeout(() => b.classList.remove("tb-tap"), 120);
+            let act = b.getAttribute("data-action");
+            let mod = b.getAttribute("data-mod");
+            if (act && specs[act]) {
+                sendShortcutAction(specs[act].code, specs[act].key, specs[act]);
+            } else if (mod && MOD_KEY_INFO[mod]) {
+                let info = MOD_KEY_INFO[mod];
+                if (latchedMods.indexOf(mod) >= 0) {
+                    sendModKeyEvent("up", info.code, info.key);
+                    latchedMods = latchedMods.filter((m) => m !== mod);
+                    b.classList.remove("tb-active");
+                } else {
+                    sendModKeyEvent("down", info.code, info.key);
+                    latchedMods.push(mod);
+                    b.classList.add("tb-active");
+                }
+            }
+        };
+    });
+
+    window.addEventListener("blur", () => releaseAllLatchedModifiers(true));
+
+    // Lightweight 500 ms HUD updater (local DOM only, never touches WebSocket).
+    let lastBytes = hudByteTotal, lastT = performance.now();
+    window.setInterval(() => {
+        if (toolbar.style.display !== "none") {
+            // toolbar visible indicator stays lightweight
+        }
+        if (hud.style.display === "none") return;
+        let now = performance.now();
+        let dt = Math.max(0.1, (now - lastT) / 1000);
+        let mbps = (hudByteTotal - lastBytes) * 8 / dt / 1000000;
+        lastBytes = hudByteTotal;
+        lastT = now;
+        let fpsEl = document.getElementById("hud_fps");
+        let mbpsEl = document.getElementById("hud_mbps");
+        let blEl = document.getElementById("hud_backlog");
+        let fmtEl = document.getElementById("hud_fmt");
+        let video = document.getElementById("video") as HTMLVideoElement;
+        let codecMap: { [k: string]: string } = { h264: "H.264", hevc: "H.265", vp9: "VP9", av1: "AV1" };
+        if (fpsEl) fpsEl.textContent = fps_out ? fps_out.value : "0";
+        if (mbpsEl) mbpsEl.textContent = mbps.toFixed(1);
+        if (blEl) blEl.textContent = String(video_stream_stats.backlog_ms);
+        if (fmtEl) {
+            let ck = settings && settings.codec_family_input ? settings.codec_family_input.value : "h264";
+            let res = video && video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : "--";
+            fmtEl.textContent = `${codecMap[ck] || ck} · ${res}`;
+        }
+    }, 500);
+}
+
 function init() {
     check_apis();
 
-    let protocol = document.location.protocol == "https:" ? "wss://" : "ws://";
-    let wsHost = window.location.hostname;
-    if (wsHost.indexOf(":") >= 0 && wsHost.charAt(0) != "[")
-        wsHost = "[" + wsHost + "]";
-    let wsPort = window.location.port || (document.location.protocol == "https:" ? "443" : "80");
-    let webSocket = new WebSocket(
-        protocol + wsHost + ":" + wsPort + "/ws" + window.location.search
-    );
-    log_socket_ref = webSocket;
-    webSocket.binaryType = "arraybuffer";
-    webSocket.addEventListener("open", () => {
-        let ua = navigator.userAgent;
-        let hasMMS = !!window.ManagedMediaSource;
-        let hasMS = !!window.MediaSource;
-        let probes = ["avc1.4D401F", "avc1.4D4028", "avc1.640028", "avc1.4D403D", "avc1.42E01F"];
-        let res = probes.map((c) => {
-            let m = 'video/mp4; codecs="' + c + '"';
-            return c + "=" + (window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported(m) : "noMMS") + "/MS:" + (window.MediaSource ? window.MediaSource.isTypeSupported(m) : "noMS");
-        }).join(" ");
-        let envText = `ClientEnv UA=${ua} MMS=${hasMMS} MS=${hasMS} support=[${res}] plainMMS=${window.ManagedMediaSource ? window.ManagedMediaSource.isTypeSupported("video/mp4") : "n/a"}`;
-        log(LogLevel.INFO, envText);
-        forwardClientLog("INFO: " + envText);
-    });
-
-    debug_overlay = document.getElementById("debug_overlay");
-    settings = new Settings(webSocket);
-
     let video = document.getElementById("video") as HTMLVideoElement;
     let canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    debug_overlay = document.getElementById("debug_overlay");
+
+    // Settings handlers now use safe socket sends, so constructing before first socket is safe.
+    settings = new Settings(null);
 
     video.oncontextmenu = function(event) {
         event.preventDefault();
@@ -1731,84 +2140,173 @@ function init() {
     };
 
     let toggle_fullscreen_btn = document.getElementById("fullscreen") as HTMLButtonElement;
-
     if (document.exitFullscreen) {
         toggle_fullscreen_btn.onclick = () => {
             if (!document.fullscreenElement)
                 document.body.requestFullscreen({ navigationUI: "hide" });
             else
                 document.exitFullscreen();
-        }
-    } else {
-        // if document.exitFullscreen is not present we are probably running on iOS/iPadOS.
-        // As input is broken in fullscreen mode on these, do not offer fullscreen in the first
-        // place.
+        };
+    } else if (toggle_fullscreen_btn && toggle_fullscreen_btn.parentElement) {
         toggle_fullscreen_btn.parentElement.removeChild(toggle_fullscreen_btn);
     }
 
-    let disconnectReloadScheduled = false;
-    let handle_disconnect = (msg: string) => {
-        forwardClientLog("WebSocket 连接断开: " + msg);
-        if (disconnectReloadScheduled)
-            return;
-        disconnectReloadScheduled = true;
-        let banner = document.createElement("div");
-        banner.textContent = "连接已断开，服务恢复后将自动重连……";
-        banner.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);background:rgba(200,40,40,0.92);color:#fff;padding:10px 16px;border-radius:10px;z-index:9999;font-size:14px;pointer-events:none;";
-        document.body.appendChild(banner);
-        // Poll server readiness first so long builds/restarts never land on Safari's offline error page.
-        let probeReady = () => {
-            fetch(window.location.href, { cache: "no-store" })
-                .then((r) => {
-                    if (r.ok)
-                        window.location.reload();
-                    else
-                        window.setTimeout(probeReady, 2000);
-                })
-                .catch(() => { window.setTimeout(probeReady, 2000); });
-        };
-        window.setTimeout(probeReady, 2000);
+    setupP3Overlays();
+
+    // Phase 3 connection state machine (no page reload on disconnect/reconnect).
+    let wsProtocol = document.location.protocol == "https:" ? "wss://" : "ws://";
+    let wsHost = window.location.hostname;
+    if (wsHost.indexOf(":") >= 0 && wsHost.charAt(0) != "[")
+        wsHost = "[" + wsHost + "]";
+    let wsPort = window.location.port || (document.location.protocol == "https:" ? "443" : "80");
+    let wsUrl = wsProtocol + wsHost + ":" + wsPort + "/ws" + window.location.search;
+
+    let reconnectAttempt = 0;
+    let reconnectTimer: number = null;
+    let reconnectScheduled = false;
+    let manualClose = false;
+    let banner = document.getElementById("conn_banner");
+    let bannerText = document.getElementById("conn_banner_text");
+
+    function setBanner(text: string, connecting: boolean) {
+        if (!banner) return;
+        banner.classList.remove("hide");
+        banner.classList.toggle("connecting", connecting);
+        if (bannerText) bannerText.textContent = text;
     }
-    webSocket.onerror = () => handle_disconnect("Lost connection.");
-    webSocket.onclose = () => handle_disconnect("Connection closed.");
+    function hideBanner() {
+        if (banner) banner.classList.add("hide");
+    }
+
+    function scheduleReconnect(ws: WebSocket, reason: string) {
+        if (manualClose || currentSocket !== ws)
+            return; // Stale socket guard (identity check).
+        if (reconnectScheduled)
+            return; // Single disconnected latch: onerror+onclose cannot schedule twice.
+        reconnectScheduled = true;
+        releaseAllLatchedModifiers(false);
+        if (gestureReleaseHook)
+            gestureReleaseHook();
+        let delay = reconnectBackoffDelayMs(reconnectAttempt);
+        reconnectAttempt += 1;
+        setBanner(`连接已断开（${reason}），${(delay / 1000).toFixed(1)} 秒后自动重连…`, false);
+        reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connectOnce("auto");
+        }, delay);
+    }
+
+    function connectOnce(reason: string) {
+        if (manualClose)
+            return;
+        if (reconnectTimer !== null) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        reconnectScheduled = false;
+        setBanner("正在连接电脑服务…", true);
+
+        let oldWs = currentSocket;
+        let ws = new WebSocket(wsUrl);
+        currentSocket = ws; // Publish new socket BEFORE closing old one so old close is ignored.
+        log_socket_ref = ws;
+        ws.binaryType = "arraybuffer";
+        if (oldWs) {
+            try { oldWs.onclose = null; oldWs.onerror = null; oldWs.close(); } catch (_) { }
+        }
+
+        handle_messages(ws, video, () => {
+            if (currentSocket !== ws)
+                return;
+            ensureInputHandlers(ws);
+        }, (err) => {
+            if (currentSocket === ws)
+                log(LogLevel.ERROR, "配置错误: " + String(err));
+        }, (window_names) => {
+            if (currentSocket === ws)
+                settings.onCapturableList(window_names);
+        });
+
+        ws.onopen = () => {
+            if (currentSocket !== ws || manualClose)
+                return;
+            reconnectAttempt = 0;
+            reconnectScheduled = false;
+            hideBanner();
+            settings.webSocket = ws;
+            if (pointerHandlerInst) pointerHandlerInst.webSocket = ws;
+            if (keyboardHandlerInst) keyboardHandlerInst.webSocket = ws;
+            wsSendSafe(ws, '"GetCapturableList"');
+            if (!settings.video_enabled())
+                wsSendSafe(ws, '"PauseVideo"');
+            settings.send_server_config();
+
+            // One-time environment summary per new connection.
+            let ua = navigator.userAgent;
+            let envText = `Connected ${reason} UA=${ua} codecFamily=${settings.codec_family_input ? settings.codec_family_input.value : "h264"}`;
+            forwardClientLog("INFO: " + envText);
+        };
+        ws.onerror = () => {
+            if (currentSocket !== ws) return;
+            scheduleReconnect(ws, "网络异常");
+        };
+        ws.onclose = () => {
+            if (currentSocket !== ws) return;
+            scheduleReconnect(ws, "连接关闭");
+        };
+    }
+
+    let btnNow = document.getElementById("btn_reconnect_now") as HTMLButtonElement;
+    if (btnNow) btnNow.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        reconnectAttempt = 0;
+        connectOnce("manual");
+    };
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+            wsSendSafe(currentSocket, '"PauseVideo"');
+        } else {
+            if (!currentSocket || currentSocket.readyState !== WebSocket.OPEN) {
+                reconnectAttempt = 0;
+                connectOnce("visibility");
+            } else if (settings.video_enabled()) {
+                wsSendSafe(currentSocket, '"ResumeVideo"');
+            }
+        }
+    });
+    window.addEventListener("online", () => {
+        if (!currentSocket || currentSocket.readyState !== WebSocket.OPEN) {
+            reconnectAttempt = 0;
+            connectOnce("online");
+        }
+    });
+
     window.onresize = () => {
         pointer_rect_cache = null;
         stretch_video();
         canvas.width = window.innerWidth * window.devicePixelRatio;
         canvas.height = window.innerHeight * window.devicePixelRatio;
-        // Do not change video resolution on window resize; only explicit preset changes do.
         settings.scale_video_output.value = resolutionPresetBoxText(Number(settings.scale_video_input.value));
+    };
+    for (let evt of ["orientationchange", "fullscreenchange"]) {
+        window.addEventListener(evt, () => { pointer_rect_cache = null; window.setTimeout(() => stretch_video(), 120); });
     }
+    document.addEventListener("fullscreenchange", () => { pointer_rect_cache = null; window.setTimeout(() => stretch_video(), 120); });
+    window.addEventListener("scroll", () => { pointer_rect_cache = null; }, true);
     video.controls = false;
     video.disableRemotePlayback = true;
-    video.onloadeddata = () => stretch_video();
-    let is_connected = false;
-    handle_messages(webSocket, video, () => {
-        if (!is_connected) {
-            new KeyboardHandler(webSocket);
-            new PointerHandler(webSocket);
-            is_connected = true;
-        }
-    },
-        (err) => alert(err),
-        (window_names) => settings.onCapturableList(window_names)
-    );
-    window.onunload = () => { webSocket.close(); }
-    webSocket.onopen = function(event) {
-        webSocket.send('"GetCapturableList"');
-        if (!settings.video_enabled())
-            webSocket.send('"PauseVideo"');
+    video.onloadedmetadata = () => { pointer_rect_cache = null; stretch_video(); };
+    video.onloadeddata = () => { pointer_rect_cache = null; stretch_video(); };
 
-        settings.send_server_config();
+    window.addEventListener("beforeunload", () => {
+        manualClose = true;
+        releaseAllLatchedModifiers(false);
+        if (currentSocket) { try { currentSocket.close(); } catch (_) { } }
+    });
 
-        document.onvisibilitychange = () => {
-            if (document.hidden) {
-                webSocket.send('"PauseVideo"');
-            } else if (settings.video_enabled()) {
-                webSocket.send('"ResumeVideo"');
-            }
-        };
-    }
+    connectOnce("initial");
     frame_rate_stats();
 }
 
