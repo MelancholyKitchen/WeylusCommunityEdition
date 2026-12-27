@@ -1504,12 +1504,17 @@ function init() {
         toggle_fullscreen_btn.parentElement.removeChild(toggle_fullscreen_btn);
     }
 
+    let disconnectReloadScheduled = false;
     let handle_disconnect = (msg: string) => {
-        document.body.onclick = video.onclick = (e) => {
-            e.stopPropagation();
-            if (window.confirm(msg + " Reload page?"))
-                location.reload();
-        }
+        forwardClientLog("WebSocket 连接断开: " + msg);
+        if (disconnectReloadScheduled)
+            return;
+        disconnectReloadScheduled = true;
+        let banner = document.createElement("div");
+        banner.textContent = "连接已断开，5 秒后自动刷新重连……";
+        banner.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);background:rgba(200,40,40,0.92);color:#fff;padding:10px 16px;border-radius:10px;z-index:9999;font-size:14px;pointer-events:none;";
+        document.body.appendChild(banner);
+        window.setTimeout(() => { window.location.reload(); }, 5000);
     }
     webSocket.onerror = () => handle_disconnect("Lost connection.");
     webSocket.onclose = () => handle_disconnect("Connection closed.");
