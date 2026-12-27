@@ -873,7 +873,9 @@ void open_video(VideoContext* ctx, Error* err)
 		ctx->c->pix_fmt = AV_PIX_FMT_YUV420P;
 		av_opt_set(ctx->c->priv_data, "preset", "ultrafast", 0);
 		av_opt_set(ctx->c->priv_data, "tune", "zerolatency", 0);
-		av_opt_set(ctx->c->priv_data, "crf", "23", 0);
+		av_opt_set(ctx->c->priv_data, "crf", "20", 0);
+		// Constrained Baseline has the widest Apple Safari MSE hardware decoder compatibility.
+		ctx->c->profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
 		set_codec_params(ctx);
 
 		ret = avcodec_open2(ctx->c, codec, NULL);

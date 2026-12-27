@@ -385,15 +385,32 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
                     trace!("Ignoring stale Start for non-owner video session {}", video_session_id);
                     continue;
                 }
+                let same_source_reuse = recorder.is_some()
+                    && !cfg!(target_os = "linux")
+                    && active_config
+                        .as_ref()
+                        .map(|old| {
+                            old.capturable.name() == config.capturable.name()
+                                && old.capture_cursor == config.capture_cursor
+                        })
+                        .unwrap_or(false);
+                max_width = config.max_width.max(2);
+                max_height = config.max_height.max(2);
+                frame_duration = frame_interval(config.frame_rate);
+                next_frame_at = Instant::now() + frame_duration;
+
+                if same_source_reuse {
+                    // Reuse existing DXGI duplication when only scaling/frame rate changed.
+                    active_config = Some(config);
+                    send_message(&mut sender, MessageOutbound::ConfigOk);
+                    continue;
+                }
+
                 // Drop old recorder before creating a new one (required by PipeWire and DXGI).
                 recorder = None;
                 video_encoder = None;
                 // Give any previous owner's video thread a tick to release its DXGI duplication.
                 std::thread::sleep(Duration::from_millis(80));
-                max_width = config.max_width.max(2);
-                max_height = config.max_height.max(2);
-                frame_duration = frame_interval(config.frame_rate);
-                next_frame_at = Instant::now() + frame_duration;
                 active_config = Some(config.clone());
 
                 match config.capturable.recorder(config.capture_cursor) {

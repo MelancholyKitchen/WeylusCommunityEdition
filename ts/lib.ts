@@ -320,9 +320,10 @@ class Settings {
                 this.frame_rate_input.value = frame_rate_scale_inv(30).toString();
             this.frame_rate_output.value = Math.round(frame_rate_scale(this.frame_rate_input.valueAsNumber)).toString();
 
-            let scale_video = settings["scale_video"];
-            if (scale_video)
-                this.scale_video_input.value = scale_video;
+            let scale_video = Number(settings["scale_video"]);
+            if (!isFinite(scale_video) || scale_video < 0.5 || scale_video > 1.5)
+                scale_video = 1.0;
+            this.scale_video_input.value = String(scale_video);
             let [w, h] = calc_max_video_resolution(this.scale_video_input.valueAsNumber);
             this.scale_video_output.value = w + "x" + h;
 
@@ -1110,9 +1111,8 @@ function evaluateVideoCatchUp(
         playbackRate: rate,
         targetTime: target,
         backlogMs: Math.round(backlogSec * 1000),
-        // Never restart on playback backlog alone (hard seek handles that). Restarting while a
-        // browser is still decoding causes an endless encoder-recreation loop.
-        shouldRestart: queuedSegments > 80,
+        // Never auto-restart the stream from background catch-up timers.
+        shouldRestart: false,
     };
 }
 
@@ -1300,8 +1300,7 @@ function handle_messages(
                 video.playbackRate = decision.playbackRate;
             }
         }
-        if (decision.shouldRestart)
-            requestStreamRestart("MSE append queue stalled");
+        // No automatic RestartVideo from timer loop.
     }, 100);
     window.addEventListener("unload", () => window.clearInterval(catchupTimer), { once: true });
 
@@ -1341,10 +1340,8 @@ function handle_messages(
                     attachSourceBuffer();
             }
         }
-        // Append in order (H.264 reference chain stays intact).
+        // Append in order (H.264 reference chain stays intact); never auto-restart stream here.
         queue.push(event.data);
-        if (queue.length > 80)
-            requestStreamRestart("pending MSE append queue too large");
         upd_buf();
         frame_count += 1;
     }
