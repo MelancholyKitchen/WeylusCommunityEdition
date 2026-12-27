@@ -1592,10 +1592,21 @@ function init() {
             return;
         disconnectReloadScheduled = true;
         let banner = document.createElement("div");
-        banner.textContent = "连接已断开，5 秒后自动刷新重连……";
+        banner.textContent = "连接已断开，服务恢复后将自动重连……";
         banner.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);background:rgba(200,40,40,0.92);color:#fff;padding:10px 16px;border-radius:10px;z-index:9999;font-size:14px;pointer-events:none;";
         document.body.appendChild(banner);
-        window.setTimeout(() => { window.location.reload(); }, 5000);
+        // Poll server readiness first so long builds/restarts never land on Safari's offline error page.
+        let probeReady = () => {
+            fetch(window.location.href, { cache: "no-store" })
+                .then((r) => {
+                    if (r.ok)
+                        window.location.reload();
+                    else
+                        window.setTimeout(probeReady, 2000);
+                })
+                .catch(() => { window.setTimeout(probeReady, 2000); });
+        };
+        window.setTimeout(probeReady, 2000);
     }
     webSocket.onerror = () => handle_disconnect("Lost connection.");
     webSocket.onclose = () => handle_disconnect("Connection closed.");
