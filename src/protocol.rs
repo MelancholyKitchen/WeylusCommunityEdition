@@ -10,6 +10,10 @@ pub struct ClientConfiguration {
     pub max_height: usize,
     pub client_name: Option<String>,
     pub frame_rate: f64,
+    #[serde(default)]
+    pub bitrate_kbps: u32,
+    #[serde(default)]
+    pub codec_family: String,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

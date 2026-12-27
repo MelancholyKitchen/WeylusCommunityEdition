@@ -27,6 +27,17 @@ struct VideoConfig {
     max_width: usize,
     max_height: usize,
     frame_rate: f64,
+    bitrate_kbps: u32,
+    codec_family: u32,
+}
+
+fn codec_family_id(name: &str) -> u32 {
+    match name {
+        "hevc" | "h265" => 1,
+        "vp9" => 2,
+        "av1" => 3,
+        _ => 0,
+    }
 }
 
 enum VideoCommands {
@@ -318,6 +329,8 @@ impl<S, R, FnUInput> WeylusClientHandler<S, R, FnUInput> {
                     max_width: config.max_width,
                     max_height: config.max_height,
                     frame_rate: config.frame_rate,
+                    bitrate_kbps: config.bitrate_kbps,
+                    codec_family: codec_family_id(&config.codec_family),
                 }))
                 .unwrap();
         } else {
@@ -382,6 +395,9 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
 
     let mut max_width = 1920;
     let mut max_height = 1080;
+    let mut bitrate_kbps = 0u32;
+    let mut codec_family = 0u32;
+    let mut last_encoded_params: (u32, u32) = (u32::MAX, u32::MAX);
     let mut frame_duration = frame_interval(30.0);
     let mut next_frame_at = Instant::now();
     let mut paused = false;
@@ -410,6 +426,8 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
                         .unwrap_or(false);
                 max_width = config.max_width.max(2);
                 max_height = config.max_height.max(2);
+                bitrate_kbps = config.bitrate_kbps;
+                codec_family = config.codec_family;
                 frame_duration = frame_interval(config.frame_rate);
                 next_frame_at = Instant::now() + frame_duration;
 
@@ -548,6 +566,7 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
                         .as_ref()
                         .unwrap()
                         .check_size(width_in, height_in, width_out, height_out)
+                    || last_encoded_params != (bitrate_kbps, codec_family)
                 {
                     send_message(&mut sender, MessageOutbound::NewVideo);
                     let mut sender = sender.clone();
@@ -562,9 +581,14 @@ fn handle_video<S: WeylusSender + Clone + 'static>(
                             }
                         },
                         encoder_options,
+                        bitrate_kbps,
+                        codec_family,
                     );
                     match res {
-                        Ok(r) => video_encoder = Some(r),
+                        Ok(r) => {
+                            last_encoded_params = (bitrate_kbps, codec_family);
+                            video_encoder = Some(r);
+                        }
                         Err(e) => {
                             warn!("Failed to create video encoder: {}", e);
                             video_encoder = None;

@@ -68,6 +68,8 @@ typedef struct VideoContext
 	void* rust_ctx;
 	int pts;
 	int last_pts_ms;
+	int bitrate_kbps;
+	int codec_family;
 	int initialized;
 	int frame_allocated;
 	int try_vaapi;
@@ -155,14 +157,34 @@ void set_codec_params(VideoContext* ctx)
 // Resolution-scaled low-latency bitrate ceiling with a small quarter-second VBV buffer.
 static void set_hw_bitrate(VideoContext* ctx)
 {
-	int64_t target = (int64_t)ctx->width_out * (int64_t)ctx->height_out * 4;
-	if (target < 3000000)
-		target = 3000000;
-	if (target > 25000000)
-		target = 25000000;
+	int64_t target;
+	if (ctx->bitrate_kbps > 0)
+		target = (int64_t)ctx->bitrate_kbps * 1000;
+	else
+	{
+		target = (int64_t)ctx->width_out * (int64_t)ctx->height_out * 4;
+		if (target < 3000000)
+			target = 3000000;
+		if (target > 25000000)
+			target = 25000000;
+	}
 	ctx->c->bit_rate = target;
 	ctx->c->rc_max_rate = target;
 	ctx->c->rc_buffer_size = (int)(target / 4);
+}
+
+static void set_sw_bitrate_or_crf(VideoContext* ctx, int default_crf)
+{
+	if (ctx->bitrate_kbps > 0)
+	{
+		ctx->c->bit_rate = (int64_t)ctx->bitrate_kbps * 1000;
+		ctx->c->rc_max_rate = ctx->c->bit_rate;
+		ctx->c->rc_buffer_size = (int)(ctx->c->bit_rate / 4);
+	}
+	else
+	{
+		av_opt_set_double(ctx->c->priv_data, "crf", (double)default_crf, 0);
+	}
 }
 
 void destroy_scale_ctx(ScaleContext* ctx)
@@ -517,7 +539,7 @@ void open_video(VideoContext* ctx, Error* err)
 #ifdef HAS_VAAPI
 	char* vaapi_device = getenv("WEYLUS_VAAPI_DEVICE");
 
-	if (ctx->try_vaapi &&
+	if (ctx->codec_family == 0 && ctx->try_vaapi &&
 		av_hwdevice_ctx_create(
 			&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VAAPI, vaapi_device, NULL, 0) == 0)
 	{
@@ -584,218 +606,137 @@ void open_video(VideoContext* ctx, Error* err)
 	}
 #endif
 
-#ifdef HAS_MEDIAFOUNDATION
-	if (ctx->try_mediafoundation && !using_hw)
+	// Generic hardware encoder candidates mapped by (backend, codec_family). Fallback stays in-family.
 	{
-		codec = avcodec_find_encoder_by_name("h264_mf");
-		if (codec)
+		typedef struct HwCandidate { const char* name; int kind; int enabled; } HwCandidate;
+		// kind: 0 MF, 1 NVENC, 2 QSV, 3 AMF
+		const char* names[4][4] = {
+			{"h264_mf", "hevc_mf", NULL, "av1_mf"},
+			{"h264_nvenc", "hevc_nvenc", NULL, "av1_nvenc"},
+			{"h264_qsv", "hevc_qsv", "vp9_qsv", "av1_qsv"},
+			{"h264_amf", "hevc_amf", NULL, "av1_amf"},
+		};
+		int enabled[4] = {ctx->try_mediafoundation, ctx->try_nvenc, ctx->try_qsv, ctx->try_amf};
+		int fam = ctx->codec_family;
+		if (fam < 0 || fam > 3)
+			fam = 0;
+		HwCandidate cands[4];
+		for (int k = 0; k < 4; k++)
 		{
-			ctx->c = avcodec_alloc_context3(codec);
-			if (ctx->c)
-			{
-				Error err = {0};
-				init_scalers(
-					&ctx->scalers,
-					ctx->width_in,
-					ctx->height_in,
-					ctx->width_out,
-					ctx->height_out,
-					AV_PIX_FMT_NV12,
-					AV_PIX_FMT_NV12,
-					NULL,
-					&err);
-				if (err.code)
-				{
-					log_warn("Failed to initialize scaler: %s", err.error_str);
-					avcodec_free_context(&ctx->c);
-				}
-				else
-				{
-					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
-					av_opt_set(ctx->c->priv_data, "rate_control", "ld_vbr", 0);
-					av_opt_set(ctx->c->priv_data, "scenario", "display_remoting", 0);
-					av_opt_set(ctx->c->priv_data, "quality", "100", 0);
-					set_codec_params(ctx);
-					set_hw_bitrate(ctx);
-					int ret = avcodec_open2(ctx->c, codec, NULL);
-					if (ret == 0)
-						using_hw = 1;
-					else
-					{
-						log_warn("Could not open h264_mf, trying fallback: %s!", av_err2str(ret));
-						avcodec_free_context(&ctx->c);
-						destroy_scalers(&ctx->scalers);
-					}
-				}
-			}
-			else
-				log_debug("Could not allocate video codec context for 'h264_mf'!");
-		}
-		else
-			log_debug("Codec 'h264_mf' not found!");
-	}
+			cands[k].kind = k;
+			cands[k].enabled = enabled[k];
+			cands[k].name = names[k][fam];
+#ifdef _WIN32
+			if (k == 0 && fam == 0)
+				cands[k].enabled = 1;
 #endif
+		}
 
-#ifdef HAS_NVENC
-	if (ctx->try_nvenc && !using_hw)
-	{
-		codec = avcodec_find_encoder_by_name("h264_nvenc");
-		if (codec)
+		for (int idx = 0; idx < 4 && !using_hw; idx++)
 		{
-			ctx->c = avcodec_alloc_context3(codec);
-			if (ctx->c)
+			int kind = cands[idx].kind;
+			const char* enc_name = cands[idx].name;
+			if (!cands[idx].enabled || !enc_name)
+				continue;
+#ifdef HAS_MEDIAFOUNDATION
+			int allowed = (kind != 0);
+#else
+			int allowed = (kind != 0);
+#endif
+#ifdef HAS_MEDIAFOUNDATION
+			allowed = 1;
+#endif
+			if (!allowed)
+				continue;
+#ifdef HAS_NVENC
+			allowed = 1;
+#else
+			if (kind == 1)
+				allowed = 0;
+#endif
+			if (!allowed)
+				continue;
+
+			codec = avcodec_find_encoder_by_name(enc_name);
+			if (!codec)
 			{
-				Error err = {0};
-				init_scalers(
-					&ctx->scalers,
-					ctx->width_in,
-					ctx->height_in,
-					ctx->width_out,
-					ctx->height_out,
-					AV_PIX_FMT_NV12,
-					AV_PIX_FMT_NV12,
-					NULL,
-					&err);
-				if (err.code)
+				log_warn("Codec '%s' not available in this FFmpeg build, trying next option", enc_name);
+				continue;
+			}
+			ctx->c = avcodec_alloc_context3(codec);
+			if (!ctx->c)
+				continue;
+			Error hw_err = {0};
+			init_scalers(&ctx->scalers, ctx->width_in, ctx->height_in, ctx->width_out, ctx->height_out,
+				AV_PIX_FMT_NV12, AV_PIX_FMT_NV12, NULL, &hw_err);
+			if (hw_err.code)
+			{
+				log_warn("Failed to init HW scaler for %s: %s", enc_name, hw_err.error_str);
+				avcodec_free_context(&ctx->c);
+				continue;
+			}
+			ctx->c->pix_fmt = AV_PIX_FMT_NV12;
+			if (kind == 0)
+			{
+				av_opt_set(ctx->c->priv_data, "rate_control", "ld_vbr", 0);
+				av_opt_set(ctx->c->priv_data, "scenario", "display_remoting", 0);
+				av_opt_set(ctx->c->priv_data, "quality", "100", 0);
+			}
+			else if (kind == 1)
+			{
+				av_opt_set(ctx->c->priv_data, "preset", "p1", 0);
+				av_opt_set(ctx->c->priv_data, "rc", "cbr", 0);
+				av_opt_set(ctx->c->priv_data, "delay", "0", 0);
+				av_opt_set(ctx->c->priv_data, "rc-lookahead", "0", 0);
+				if (fam == 0)
 				{
-					log_warn("Failed to initialize scaler: %s", err.error_str);
-					avcodec_free_context(&ctx->c);
-				}
-				else
-				{
-					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
-					av_opt_set(ctx->c->priv_data, "preset", "p1", 0);
+					// Force H.264 Baseline for Apple MSE hardware decoder compatibility.
 					av_opt_set(ctx->c->priv_data, "zerolatency", "1", 0);
 					av_opt_set(ctx->c->priv_data, "tune", "ull", 0);
-					av_opt_set(ctx->c->priv_data, "rc", "cbr", 0);
-					av_opt_set(ctx->c->priv_data, "delay", "0", 0);
-					av_opt_set(ctx->c->priv_data, "rc-lookahead", "0", 0);
-					av_opt_set(ctx->c->priv_data, "multipass", "disabled", 0);
-					set_codec_params(ctx);
-					set_hw_bitrate(ctx);
-
-					int ret = avcodec_open2(ctx->c, codec, NULL);
-					if (ret == 0)
-						using_hw = 1;
-					else
-					{
-						log_warn("Could not open h264_nvenc, trying fallback: %s!", av_err2str(ret));
-						avcodec_free_context(&ctx->c);
-						destroy_scalers(&ctx->scalers);
-					}
+					av_opt_set(ctx->c->priv_data, "profile", "baseline", 0);
+					ctx->c->profile = AV_PROFILE_H264_BASELINE;
 				}
 			}
-			else
-				log_warn("Could not allocate video codec context for 'h264_nvenc'!");
-		}
-		else
-			log_warn("Codec 'h264_nvenc' not found!");
-	}
-#endif
-
-	// Intel Quick Sync Video from host-memory NV12 (async_depth=1 avoids the default 4-frame pipeline delay).
-	if (ctx->try_qsv && !using_hw)
-	{
-		codec = avcodec_find_encoder_by_name("h264_qsv");
-		if (codec)
-		{
-			ctx->c = avcodec_alloc_context3(codec);
-			if (ctx->c)
+			else if (kind == 2)
 			{
-				Error qsv_err = {0};
-				init_scalers(
-					&ctx->scalers,
-					ctx->width_in,
-					ctx->height_in,
-					ctx->width_out,
-					ctx->height_out,
-					AV_PIX_FMT_NV12,
-					AV_PIX_FMT_NV12,
-					NULL,
-					&qsv_err);
-				if (qsv_err.code)
+				av_opt_set(ctx->c->priv_data, "preset", "veryfast", 0);
+				av_opt_set(ctx->c->priv_data, "async_depth", "1", 0);
+				if (fam == 0)
 				{
-					log_warn("Failed to initialize QSV scaler: %s", qsv_err.error_str);
-					avcodec_free_context(&ctx->c);
-				}
-				else
-				{
-					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
-					av_opt_set(ctx->c->priv_data, "preset", "veryfast", 0);
-					av_opt_set(ctx->c->priv_data, "async_depth", "1", 0);
 					av_opt_set(ctx->c->priv_data, "low_delay_brc", "1", 0);
 					av_opt_set(ctx->c->priv_data, "look_ahead", "0", 0);
 					av_opt_set(ctx->c->priv_data, "p_strategy", "0", 0);
-					set_codec_params(ctx);
-					set_hw_bitrate(ctx);
-					int qsv_ret = avcodec_open2(ctx->c, codec, NULL);
-					if (qsv_ret == 0)
-						using_hw = 1;
-					else
-					{
-						log_warn("Could not open h264_qsv, trying fallback: %s", av_err2str(qsv_ret));
-						avcodec_free_context(&ctx->c);
-						destroy_scalers(&ctx->scalers);
-					}
 				}
 			}
-		}
-		else
-			log_warn("Codec 'h264_qsv' not available in this FFmpeg build");
-	}
-
-	// AMD AMF from host-memory NV12.
-	if (ctx->try_amf && !using_hw)
-	{
-		codec = avcodec_find_encoder_by_name("h264_amf");
-		if (codec)
-		{
-			ctx->c = avcodec_alloc_context3(codec);
-			if (ctx->c)
+			else if (kind == 3)
 			{
-				Error amf_err = {0};
-				init_scalers(
-					&ctx->scalers,
-					ctx->width_in,
-					ctx->height_in,
-					ctx->width_out,
-					ctx->height_out,
-					AV_PIX_FMT_NV12,
-					AV_PIX_FMT_NV12,
-					NULL,
-					&amf_err);
-				if (amf_err.code)
+				av_opt_set(ctx->c->priv_data, "usage", "ultralowlatency", 0);
+				if (fam == 0)
 				{
-					log_warn("Failed to initialize AMF scaler: %s", amf_err.error_str);
-					avcodec_free_context(&ctx->c);
-				}
-				else
-				{
-					ctx->c->pix_fmt = AV_PIX_FMT_NV12;
-					av_opt_set(ctx->c->priv_data, "usage", "ultralowlatency", 0);
 					av_opt_set(ctx->c->priv_data, "async_depth", "1", 0);
 					av_opt_set(ctx->c->priv_data, "bf", "0", 0);
 					av_opt_set(ctx->c->priv_data, "pa_lookahead_buffer_depth", "0", 0);
-					set_codec_params(ctx);
-					set_hw_bitrate(ctx);
-					int amf_ret = avcodec_open2(ctx->c, codec, NULL);
-					if (amf_ret == 0)
-						using_hw = 1;
-					else
-					{
-						log_warn("Could not open h264_amf, trying fallback: %s", av_err2str(amf_ret));
-						avcodec_free_context(&ctx->c);
-						destroy_scalers(&ctx->scalers);
-					}
 				}
 			}
+			set_codec_params(ctx);
+			set_hw_bitrate(ctx);
+			int open_ret = avcodec_open2(ctx->c, codec, NULL);
+			if (open_ret == 0)
+			{
+				using_hw = 1;
+				log_info("Video HW encoder opened: %s (codec family=%d)", enc_name, fam);
+			}
+			else
+			{
+				log_warn("Could not open %s, trying same-family fallback: %s", enc_name, av_err2str(open_ret));
+				avcodec_free_context(&ctx->c);
+				destroy_scalers(&ctx->scalers);
+			}
 		}
-		else
-			log_warn("Codec 'h264_amf' not available in this FFmpeg build");
 	}
 
 #ifdef HAS_VIDEOTOOLBOX
-	if (ctx->try_videotoolbox && !using_hw)
+	if (ctx->try_videotoolbox && ctx->codec_family == 0 && !using_hw)
 	{
 		codec = avcodec_find_encoder_by_name("h264_videotoolbox");
 		if (codec)
@@ -843,17 +784,21 @@ void open_video(VideoContext* ctx, Error* err)
 
 	if (!using_hw)
 	{
-		codec = avcodec_find_encoder_by_name("libx264");
+		const char* sw_name = "libx264";
+		if (ctx->codec_family == 1)
+			sw_name = "libx265";
+		else if (ctx->codec_family == 2)
+			sw_name = "libvpx-vp9";
+		else if (ctx->codec_family == 3)
+			sw_name = "libsvtav1";
+
+		codec = avcodec_find_encoder_by_name(sw_name);
 		if (!codec)
-		{
-			ERROR(err, 1, "Codec 'libx264' not found");
-		}
+			ERROR(err, 1, "Software codec '%s' not found in FFmpeg build", sw_name);
 
 		ctx->c = avcodec_alloc_context3(codec);
 		if (!ctx->c)
-		{
-			ERROR(err, 1, "Could not allocate video codec context");
-		}
+			ERROR(err, 1, "Could not allocate software video codec context");
 
 		init_scalers(
 			&ctx->scalers,
@@ -872,23 +817,65 @@ void open_video(VideoContext* ctx, Error* err)
 		}
 
 		ctx->c->pix_fmt = AV_PIX_FMT_YUV420P;
-		av_opt_set(ctx->c->priv_data, "preset", "ultrafast", 0);
-		av_opt_set(ctx->c->priv_data, "tune", "zerolatency", 0);
-		av_opt_set(ctx->c->priv_data, "crf", "20", 0);
-		// Constrained Baseline has the widest Apple Safari MSE hardware decoder compatibility.
-		ctx->c->profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
 		set_codec_params(ctx);
+		if (ctx->codec_family == 0)
+		{
+			av_opt_set(ctx->c->priv_data, "preset", "ultrafast", 0);
+			av_opt_set(ctx->c->priv_data, "tune", "zerolatency", 0);
+			ctx->c->profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
+			set_sw_bitrate_or_crf(ctx, 20);
+		}
+		else if (ctx->codec_family == 1)
+		{
+			av_opt_set(ctx->c->priv_data, "preset", "ultrafast", 0);
+			av_opt_set(ctx->c->priv_data, "tune", "zerolatency", 0);
+			ctx->c->thread_count = 4;
+			set_sw_bitrate_or_crf(ctx, 26);
+		}
+		else if (ctx->codec_family == 2)
+		{
+			av_opt_set(ctx->c->priv_data, "deadline", "realtime", 0);
+			av_opt_set_int(ctx->c->priv_data, "cpu-used", 8, 0);
+			av_opt_set_int(ctx->c->priv_data, "row-mt", 1, 0);
+			av_opt_set_int(ctx->c->priv_data, "lag-in-frames", 0, 0);
+			if (ctx->bitrate_kbps > 0)
+			{
+				set_sw_bitrate_or_crf(ctx, 32);
+				av_opt_set(ctx->c->priv_data, "end-usage", "cbr", 0);
+			}
+			else
+			{
+				set_sw_bitrate_or_crf(ctx, 32);
+			}
+		}
+		else if (ctx->codec_family == 3)
+		{
+			av_opt_set_int(ctx->c->priv_data, "preset", 8, 0);
+			ctx->c->thread_count = 6;
+			if (ctx->bitrate_kbps > 0)
+			{
+				ctx->c->bit_rate = (int64_t)ctx->bitrate_kbps * 1000;
+				ctx->c->rc_max_rate = ctx->c->bit_rate;
+				ctx->c->rc_buffer_size = (int)(ctx->c->bit_rate / 4);
+			}
+			else
+			{
+				av_opt_set_int(ctx->c->priv_data, "crf", 34, 0);
+			}
+		}
 
 		ret = avcodec_open2(ctx->c, codec, NULL);
 		if (ret < 0)
 		{
 			avcodec_free_context(&ctx->c);
-			ERROR(err, 1, "Could not open codec: %s", av_err2str(ret));
+			ERROR(err, 1, "Could not open software codec '%s': %s", sw_name, av_err2str(ret));
 		}
 	}
 
 	ctx->st = avformat_new_stream(ctx->oc, NULL);
 	avcodec_parameters_from_context(ctx->st->codecpar, ctx->c);
+	if (ctx->codec_family == 1)
+		ctx->st->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
 
 	ctx->pkt = av_packet_alloc();
 	if (!ctx->pkt)
@@ -1013,7 +1000,9 @@ VideoContext* init_video_encoder(
 	int try_videotoolbox,
 	int try_mediafoundation,
 	int try_qsv,
-	int try_amf)
+	int try_amf,
+	int bitrate_kbps,
+	int codec_family)
 {
 	VideoContext* ctx = malloc(sizeof(VideoContext));
 	ctx->rust_ctx = rust_ctx;
@@ -1031,6 +1020,8 @@ VideoContext* init_video_encoder(
 	ctx->try_mediafoundation = try_mediafoundation;
 	ctx->try_qsv = try_qsv;
 	ctx->try_amf = try_amf;
+	ctx->bitrate_kbps = bitrate_kbps;
+	ctx->codec_family = codec_family;
 	ctx->hw_device_ctx = NULL;
 
 	// make sure all scalers are zero initialized so that destroy can always be called

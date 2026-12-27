@@ -153,6 +153,17 @@ input[type='range']::-webkit-slider-runnable-track, input[type="range"]::-moz-ra
 select {
     width: 15em;
 }
+#scale_video + output {
+    margin-left: 6px;
+    font-size: 11px;
+    color: #888;
+}
+.codec-info {
+    font-size: 11px;
+    line-height: 1.45;
+    opacity: 0.85;
+    margin: -4px 0 8px;
+}
 #displayoptions {
     display: flex;
     flex-direction: row;

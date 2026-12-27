@@ -96,11 +96,32 @@ function frame_rate_scale_inv(x: number) {
 }
 
 
-function calc_max_video_resolution(scale: number) {
-    return [
-        Math.round(scale * window.innerWidth * window.devicePixelRatio),
-        Math.round(scale * window.innerHeight * window.devicePixelRatio)
-    ];
+// Numeric preset: 0 = native (capped at 4K without upscaling on server), 1920/1280/2560 = 16:9 box limits.
+// Server computes min(maxW/w, maxH/h) and preserves source aspect ratio, never stretching.
+function calc_max_video_resolution(preset: number) {
+    switch (preset) {
+        case 0: return [3840, 2160];
+        case 1280: return [1280, 720];
+        case 2560: return [2560, 1440];
+        case 1920:
+        default: return [1920, 1080];
+    }
+}
+
+function resolutionPresetBoxText(preset: number) {
+    if (preset === 0) return "原生";
+    let [w, h] = calc_max_video_resolution(preset);
+    return w + "×" + h;
+}
+
+function formatAspectRatio(w: number, h: number): string {
+    if (!w || !h) return "--";
+    let a = w, b = h;
+    while (b !== 0) { let t = a % b; a = b; b = t; }
+    let g = a || 1;
+    if (w / g <= 64 && h / g <= 64)
+        return `${w / g}:${h / g}`;
+    return (w / h).toFixed(2) + ":1";
 }
 
 function fresh_canvas() {
@@ -131,8 +152,10 @@ class Settings {
     capturable_select: HTMLSelectElement;
     frame_rate_input: HTMLInputElement;
     frame_rate_output: HTMLOutputElement;
-    scale_video_input: HTMLInputElement;
+    scale_video_input: HTMLSelectElement;
     scale_video_output: HTMLOutputElement;
+    codec_family_input: HTMLSelectElement;
+    bitrate_select: HTMLSelectElement;
     range_min_pressure: HTMLInputElement;
     pressure_curve_input: HTMLSelectElement;
     pressure_gamma_input: HTMLInputElement;
@@ -151,8 +174,10 @@ class Settings {
         this.frame_rate_input.min = frame_rate_scale_inv(0).toString();
         this.frame_rate_input.max = frame_rate_scale_inv(120).toString();
         this.frame_rate_output = this.frame_rate_input.nextElementSibling as HTMLOutputElement;
-        this.scale_video_input = document.getElementById("scale_video") as HTMLInputElement;
+        this.scale_video_input = document.getElementById("scale_video") as HTMLSelectElement;
         this.scale_video_output = this.scale_video_input.nextElementSibling as HTMLOutputElement;
+        this.codec_family_input = document.getElementById("codec_family") as HTMLSelectElement;
+        this.bitrate_select = document.getElementById("bitrate_select") as HTMLSelectElement;
         this.range_min_pressure = document.getElementById("min_pressure") as HTMLInputElement;
         this.pressure_curve_input = document.getElementById("pressure_curve") as HTMLSelectElement;
         this.pressure_gamma_input = document.getElementById("pressure_gamma") as HTMLInputElement;
@@ -165,10 +190,6 @@ class Settings {
         this.client_name_input = document.getElementById("client_name") as HTMLInputElement;
         this.frame_rate_input.oninput = () => {
             this.frame_rate_output.value = Math.round(frame_rate_scale(this.frame_rate_input.valueAsNumber)).toString();
-        }
-        this.scale_video_input.oninput = () => {
-            let [w, h] = calc_max_video_resolution(this.scale_video_input.valueAsNumber)
-            this.scale_video_output.value = w + "x" + h
         }
         this.visible = true;
 
@@ -183,6 +204,7 @@ class Settings {
         );
 
         this.load_settings();
+        this.updateCodecSupportInfo();
 
         // event handling
         this.checks.get("pen_palm_rejection").onchange = () => this.save_settings();
@@ -265,6 +287,8 @@ class Settings {
         this.checks.get("uinput_support").onchange = upd_server_config;
         this.checks.get("capture_cursor").onchange = upd_server_config;
         this.scale_video_input.onchange = upd_server_config;
+        this.codec_family_input.onchange = () => { this.save_settings(); this.updateCodecSupportInfo(); this.send_server_config(); };
+        this.bitrate_select.onchange = upd_server_config;
         this.client_name_input.onchange = upd_server_config;
         this.frame_rate_input.onchange = upd_server_config;
 
@@ -275,6 +299,22 @@ class Settings {
         this.capturable_select.onchange = () => this.send_server_config();
     }
 
+    updateCodecSupportInfo() {
+        let info = document.getElementById("codec_support_info");
+        if (!info)
+            return;
+        let MS = window.ManagedMediaSource || window.MediaSource;
+        if (!MS) {
+            info.textContent = "当前浏览器未检测到 MSE 支持";
+            return;
+        }
+        let chk = (s: string) => MS.isTypeSupported(s) ? "✓支持" : "✗不支持";
+        info.textContent =
+            `本机解码检测：H.264 ${chk('video/mp4; codecs="avc1.42E01F"')} · ` +
+            `HEVC ${chk('video/mp4; codecs="hvc1.1.6.L93.B0"')} · ` +
+            `VP9 ${chk('video/mp4; codecs="vp09"')} · AV1 ${chk('video/mp4; codecs="av01"')}`;
+    }
+
     send_server_config() {
         let config = new Object(null);
         config["capturable_id"] = Number(this.capturable_select.value);
@@ -282,9 +322,11 @@ class Settings {
             "uinput_support",
             "capture_cursor"])
             config[key] = this.checks.get(key).checked;
-        let [w, h] = calc_max_video_resolution(this.scale_video_input.valueAsNumber);
+        let [w, h] = calc_max_video_resolution(Number(this.scale_video_input.value));
         config["max_width"] = w;
         config["max_height"] = h;
+        config["bitrate_kbps"] = Number(this.bitrate_select.value) || 0;
+        config["codec_family"] = this.codec_family_input.value;
         config["frame_rate"] = frame_rate_scale(this.frame_rate_input.valueAsNumber);
         if (this.client_name_input.value)
             config["client_name"] = this.client_name_input.value;
@@ -297,6 +339,8 @@ class Settings {
             settings[key] = elem.checked;
         settings["frame_rate"] = frame_rate_scale(this.frame_rate_input.valueAsNumber).toString();
         settings["scale_video"] = this.scale_video_input.value;
+        settings["codec_family"] = this.codec_family_input.value;
+        settings["bitrate_kbps"] = this.bitrate_select.value;
         settings["min_pressure"] = this.range_min_pressure.value;
         settings["pressure_curve"] = this.pressure_curve_input.value;
         settings["pressure_gamma"] = this.pressure_gamma_input.value;
@@ -310,8 +354,8 @@ class Settings {
         if (settings_string === null) {
             this.frame_rate_input.value = frame_rate_scale_inv(30).toString();
             this.frame_rate_output.value = (30).toString();
-            let [w, h] = calc_max_video_resolution(this.scale_video_input.valueAsNumber)
-            this.scale_video_output.value = w + "x" + h;
+            this.scale_video_input.value = "1920";
+            this.scale_video_output.value = resolutionPresetBoxText(1920);
             return;
         }
         try {
@@ -328,11 +372,19 @@ class Settings {
             this.frame_rate_output.value = Math.round(frame_rate_scale(this.frame_rate_input.valueAsNumber)).toString();
 
             let scale_video = Number(settings["scale_video"]);
-            if (!isFinite(scale_video) || scale_video < 0.5 || scale_video > 1.5)
-                scale_video = 1.0;
+            if (![0, 1280, 1920, 2560].includes(scale_video))
+                scale_video = 1920;
             this.scale_video_input.value = String(scale_video);
-            let [w, h] = calc_max_video_resolution(this.scale_video_input.valueAsNumber);
-            this.scale_video_output.value = w + "x" + h;
+            this.scale_video_output.value = resolutionPresetBoxText(scale_video);
+
+            let codecFamily = settings["codec_family"];
+            if (!["h264", "hevc", "vp9", "av1"].includes(codecFamily))
+                codecFamily = "h264";
+            this.codec_family_input.value = codecFamily;
+            let bitrateVal = String(Number(settings["bitrate_kbps"]));
+            if (!["0", "4000", "6000", "8000", "12000", "16000", "25000"].includes(bitrateVal))
+                bitrateVal = "0";
+            this.bitrate_select.value = bitrateVal;
 
             let min_pressure = settings["min_pressure"];
             if (min_pressure !== undefined)
@@ -1248,6 +1300,47 @@ function extractAvcCodecString(bytes: Uint8Array): string {
     return null;
 }
 
+// Extract MP4 video codec parameter candidates from avcC / hvcC / vpcC / av1C config boxes.
+function extractMp4CodecCandidates(bytes: Uint8Array): string[] {
+    const findTag = (tag: string) => {
+        for (let i = 0; i + 20 <= bytes.length; i++) {
+            if (bytes[i] === tag.charCodeAt(0) && bytes[i + 1] === tag.charCodeAt(1) &&
+                bytes[i + 2] === tag.charCodeAt(2) && bytes[i + 3] === tag.charCodeAt(3))
+                return i;
+        }
+        return -1;
+    };
+    let avcPos = findTag("avcC");
+    if (avcPos >= 0) {
+        let c = extractAvcCodecString(bytes.subarray(avcPos));
+        return c ? [c] : ["avc1.4D4028", "avc1.4D401F"];
+    }
+    let hevcPos = findTag("hvcC");
+    if (hevcPos >= 0) {
+        let profileByte = bytes[hevcPos + 5];
+        let idc = profileByte & 0x1f;
+        let tier = (profileByte & 0x20) ? "H" : "L";
+        let level = bytes[hevcPos + 16];
+        let compFirst = bytes[hevcPos + 6].toString(16);
+        let level2 = level || 120;
+        return [
+            `hvc1.${idc || 1}.${compFirst || "6"}.${tier}${level2}`,
+            `hvc1.${idc || 1}.6.${tier}${level2}`,
+            "hvc1.1.6.L93.B0",
+            "hvc1.1.6.L120.B0",
+            "hvc1.1.L120.B0",
+            "hvc1",
+        ];
+    }
+    let vp9Pos = findTag("vpcC");
+    if (vp9Pos >= 0)
+        return ["vp09.00.10.08", "vp09.00.41.08", "vp09"];
+    let av1Pos = findTag("av1C");
+    if (av1Pos >= 0)
+        return ["av01.0.10M.08", "av01.0.08M.08", "av01"];
+    return null;
+}
+
 let video_stream_stats = {
     backlog_ms: 0,
     queued_segments: 0,
@@ -1270,7 +1363,7 @@ function handle_messages(
     let streamGen = 0;
     let lastSeekMs = -100000;
     let lastRestartMs = -100000;
-    let initMime: string = null;
+    let initCodecList: string[] = null;
     let attachSourceBuffer: (() => void) = null;
     let backlogOut = document.getElementById("buffer_latency") as HTMLOutputElement;
     const MAX_RETAINED_BEHIND_SEC = 4.0;
@@ -1342,7 +1435,7 @@ function handle_messages(
         streamGen += 1;
         let gen = streamGen;
         queue = [];
-        initMime = null;
+        initCodecList = null;
         sourceBuffer = null;
         if (mediaSource != null && mediaSource.readyState == "open") {
             try { mediaSource.endOfStream(); } catch (_) { }
@@ -1361,23 +1454,21 @@ function handle_messages(
             if (gen != streamGen || mediaSource != nextSource || nextSource.readyState != "open")
                 return;
             attachSourceBuffer = () => {
-                if (sourceBuffer != null || !initMime || gen != streamGen || nextSource.readyState != "open")
+                if (sourceBuffer != null || !initCodecList || gen != streamGen || nextSource.readyState != "open")
                     return;
-                let candidates = [
-                    'video/mp4; codecs="' + initMime + '"',
-                    'video/mp4; codecs="avc1.4D401F"',
-                    'video/mp4; codecs="avc1.42E01F"',
-                    "video/mp4",
-                ];
+                let candidates = initCodecList.map((c) => 'video/mp4; codecs="' + c + '"');
                 let mimeType = candidates[0];
                 if (typeof MS.isTypeSupported === "function") {
                     let supported = candidates.filter((c) => MS.isTypeSupported(c));
-                    if (supported.length > 0)
-                        mimeType = supported[0];
+                    if (supported.length == 0) {
+                        log(LogLevel.ERROR, `当前浏览器 MSE 不支持此编码格式（首选 codec=${initCodecList[0]}），请把「编码格式」改回 H.264 或尝试 HEVC`);
+                        return;
+                    }
+                    mimeType = supported[0];
                 }
                 try {
                     sourceBuffer = nextSource.addSourceBuffer(mimeType);
-                    log(LogLevel.INFO, "MSE addSourceBuffer MIME: " + mimeType + " (avcC=" + initMime + ")");
+                    log(LogLevel.INFO, "MSE addSourceBuffer MIME: " + mimeType + " (codec=" + initCodecList[0] + ")");
                 } catch (err) {
                     log(LogLevel.ERROR, "addSourceBuffer failed for " + mimeType + ": " + err);
                     return;
@@ -1386,7 +1477,7 @@ function handle_messages(
                 sourceBuffer.addEventListener("error", (ev) => log(LogLevel.ERROR, "SourceBuffer media error (MIME=" + mimeType + ") event=" + String(ev && ev.type) + " video.error=" + (video.error ? video.error.code + ":" + video.error.message : "null") + " readyState=" + video.readyState + " videoSize=" + video.videoWidth + "x" + video.videoHeight));
                 upd_buf();
             };
-            if (initMime)
+            if (initCodecList)
                 attachSourceBuffer();
         });
     }
@@ -1455,6 +1546,10 @@ function handle_messages(
     }, 100);
     let diagChunks = 0, diagBytes = 0, diagAppended = 0;
     const heartbeatTimer = window.setInterval(() => {
+        let actualOut = document.getElementById("actual_resolution");
+        if (actualOut && video.videoWidth > 0 && video.videoHeight > 0) {
+            actualOut.textContent = `${video.videoWidth} × ${video.videoHeight}（${formatAspectRatio(video.videoWidth, video.videoHeight)}）`;
+        }
         if (webSocket.readyState != WebSocket.OPEN)
             return;
         let be = safeBufferedEnd();
@@ -1495,12 +1590,12 @@ function handle_messages(
             return;
         }
 
-        // Video fragment: derive exact codec string from the MP4 init segment before creating SourceBuffer.
-        if (!initMime) {
+        // Video fragment: derive codec params from MP4 init box (avcC/hvcC/vpcC/av1C) before SourceBuffer.
+        if (!initCodecList) {
             let bytes = event.data instanceof Uint8Array ? event.data : new Uint8Array(event.data);
-            let codec = extractAvcCodecString(bytes);
-            if (codec) {
-                initMime = codec;
+            let codecs = extractMp4CodecCandidates(bytes);
+            if (codecs && codecs.length > 0) {
+                initCodecList = codecs;
                 if (attachSourceBuffer)
                     attachSourceBuffer();
             }
@@ -1625,9 +1720,8 @@ function init() {
         stretch_video();
         canvas.width = window.innerWidth * window.devicePixelRatio;
         canvas.height = window.innerHeight * window.devicePixelRatio;
-        let [w, h] = calc_max_video_resolution(settings.scale_video_input.valueAsNumber);
-        settings.scale_video_output.value = w + "x" + h;
-        settings.send_server_config();
+        // Do not change video resolution on window resize; only explicit preset changes do.
+        settings.scale_video_output.value = resolutionPresetBoxText(Number(settings.scale_video_input.value));
     }
     video.controls = false;
     video.disableRemotePlayback = true;

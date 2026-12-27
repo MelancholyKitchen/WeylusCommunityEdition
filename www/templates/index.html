@@ -9,7 +9,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
     <link rel="stylesheet" href="style.css?v=fade1">
-    <script src="lib.js?v=fade1"></script>
+    <script src="lib.js?v=codecs1"></script>
     <script>
         run("{{log_level}}");
     </script>
@@ -42,8 +42,34 @@
                     <span>捕获鼠标指针</span>
                 </label>
                 <label><input type="checkbox" id="aggressive_seeking" checked /> <span>低延迟优先<br>（画面可能略跳）</span></label>
-                <label>最大视频分辨率缩放： <br><input type="range" id="scale_video" min="0.5" max="1.5" step="0.05"
-                        value="1.0" /><output></output></label>
+                <label>分辨率预设（等比缩放）：<br>
+                    <select id="scale_video">
+                        <option value="1920">1080P（上限 1920×1080，推荐）</option>
+                        <option value="1280">720P（上限 1280×720）</option>
+                        <option value="2560">2K（上限 2560×1440）</option>
+                        <option value="0">原生分辨率（跟随屏幕）</option>
+                    </select><output></output>
+                </label>
+                <label>编码格式（解码自动匹配）：<br>
+                    <select id="codec_family">
+                        <option value="h264">H.264 / AVC（兼容性最好）</option>
+                        <option value="hevc">H.265 / HEVC（苹果硬解省电）</option>
+                        <option value="vp9">VP9（需本机 MSE 支持）</option>
+                        <option value="av1">AV1（新一代编码，需 AV1 解码）</option>
+                    </select>
+                </label>
+                <div id="codec_support_info" class="codec-info">正在检测本机解码支持…</div>
+                <label>传输码率上限：<br>
+                    <select id="bitrate_select">
+                        <option value="0">自动（按画质/分辨率智能调节）</option>
+                        <option value="4000">4 Mbps（省流优先）</option>
+                        <option value="6000">6 Mbps（均衡）</option>
+                        <option value="8000">8 Mbps（清晰推荐）</option>
+                        <option value="12000">12 Mbps（高画质）</option>
+                        <option value="16000">16 Mbps（精细笔迹）</option>
+                        <option value="25000">25 Mbps（原画级）</option>
+                    </select>
+                </label>
                 <label>帧率上限： <br><input type="range" id="frame_rate" value="0" /><output>30</output> fps</label>
             </section>
             <h3>输入 / 手写笔</h3>
@@ -83,6 +109,7 @@
             <section id="stats_section">
                 <label><span>接收帧率 FPS： </span><output id="fps">0</output></label>
                 <label><span>实时缓冲延迟： </span><output id="buffer_latency">0 ms</output></label>
+                <label><span>实际输出画面： </span><output id="actual_resolution">-- × --</output></label>
             </section>
             <section id="debug_section">
                 <label><input type="checkbox" id="enable_debug_overlay" /> <span>显示输入调试浮层</span></label>
