@@ -79,7 +79,7 @@
         <span class="field-label">视频编码器（一次只选一个）</span>
         <select id="encoder">
           <option value="cpu">CPU 软编（按 iPad 编码格式自动用 x264 / x265 / VP9 / SVT-AV1）</option>
-          <option value="nvenc">NVIDIA NVENC 硬编（H.264 强制 Baseline / HEVC 自动匹配）</option>
+          <option value="nvenc">NVIDIA NVENC 硬编（iPad Safari 实测不兼容，仅 PC 浏览器测试用）</option>
           <option value="mf">MediaFoundation 硬编（自动匹配编码家族）</option>
           <option value="qsv">Intel QSV 硬编（需 Intel 核显，含 VP9 硬编）</option>
           <option value="amf">AMD AMF 硬编（需 AMD GPU）</option>

@@ -34,6 +34,7 @@ pub struct WindowsInput {
     pointer_device_handle: *mut HSYNTHETICPOINTERDEVICE__,
     touch_device_handle: *mut HSYNTHETICPOINTERDEVICE__,
     multitouch_map: HashMap<i64, POINTER_TYPE_INFO>,
+    touch_last_seen: HashMap<i64, std::time::Instant>,
     char_mods_held: HashMap<char, Vec<i32>>,
 }
 
@@ -54,6 +55,7 @@ impl WindowsInput {
                 pointer_device_handle,
                 touch_device_handle,
                 multitouch_map: HashMap::new(),
+                touch_last_seen: HashMap::new(),
                 char_mods_held: HashMap::new(),
             }
         }
@@ -227,7 +229,6 @@ impl InputDevice for WindowsInput {
                 if self.touch_device_handle.is_null() {
                     return;
                 }
-                // Touch does not have hover enter/leave contacts; never insert them into multitouch_map.
                 if matches!(
                     event.event_type,
                     PointerEventType::OVER
@@ -237,40 +238,83 @@ impl InputDevice for WindowsInput {
                 ) {
                     return;
                 }
-                unsafe {
-                    let mut pointer_type_info = POINTER_TYPE_INFO {
-                        type_: PT_TOUCH,
-                        u: std::mem::zeroed(),
-                    };
-                    let mut touch_info: POINTER_TOUCH_INFO = std::mem::zeroed();
-                    touch_info.pointerInfo.pointerType = PT_TOUCH;
-                    touch_info.pointerInfo.pointerFlags = pointer_flags;
-                    touch_info.pointerInfo.pointerId = event.pointer_id as u32;
-                    touch_info.pointerInfo.ptPixelLocation = POINT { x, y };
-                    touch_info.pointerInfo.ButtonChangeType = button_change_type;
-                    touch_info.touchFlags = TOUCH_FLAG_NONE;
-                    touch_info.touchMask = TOUCH_MASK_PRESSURE;
-                    touch_info.pressure = pressure_1024;
-                    *pointer_type_info.u.touchInfo_mut() = touch_info;
+                let now = std::time::Instant::now();
+                // Prune contacts whose UP/CANCEL was lost so ghost fingers never persist or stall injection.
+                self.touch_last_seen
+                    .retain(|_, seen| now.duration_since(*seen) < std::time::Duration::from_secs(3));
+                self.multitouch_map
+                    .retain(|id, _| self.touch_last_seen.contains_key(id));
 
-                    self.multitouch_map
-                        .insert(event.pointer_id, pointer_type_info);
-                    // Keep the local Vec alive for the synchronous injection call; no Box::into_raw leak.
-                    let mut info_vec: Vec<POINTER_TYPE_INFO> =
-                        self.multitouch_map.values().copied().collect();
-                    if !info_vec.is_empty() {
-                        let len = info_vec.len() as u32;
+                if matches!(
+                    event.event_type,
+                    PointerEventType::UP | PointerEventType::CANCEL
+                ) {
+                    // Send terminal state once for this finger without re-inserting into active map.
+                    unsafe {
+                        let mut terminal: POINTER_TYPE_INFO = std::mem::zeroed();
+                        terminal.type_ = PT_TOUCH;
+                        let tflags = if event.event_type == PointerEventType::CANCEL {
+                            POINTER_FLAG_CANCELED | POINTER_FLAG_UP
+                        } else {
+                            POINTER_FLAG_UP
+                        };
+                        let mut ti: POINTER_TOUCH_INFO = std::mem::zeroed();
+                        ti.pointerInfo.pointerType = PT_TOUCH;
+                        ti.pointerInfo.pointerFlags = tflags;
+                        ti.pointerInfo.pointerId = event.pointer_id as u32;
+                        ti.pointerInfo.ptPixelLocation = POINT { x, y };
+                        ti.pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+                        *terminal.u.touchInfo_mut() = ti;
                         InjectSyntheticPointerInput(
                             self.touch_device_handle,
-                            info_vec.as_mut_ptr(),
-                            len,
+                            &terminal,
+                            1,
                         );
                     }
-                    if matches!(
-                        event.event_type,
-                        PointerEventType::UP | PointerEventType::CANCEL
-                    ) {
-                        self.multitouch_map.remove(&event.pointer_id);
+                    self.multitouch_map.remove(&event.pointer_id);
+                    self.touch_last_seen.remove(&event.pointer_id);
+                } else {
+                    let tflags = if event.event_type == PointerEventType::DOWN {
+                        POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN
+                    } else {
+                        POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE
+                    };
+                    unsafe {
+                        let mut entry: POINTER_TYPE_INFO = std::mem::zeroed();
+                        entry.type_ = PT_TOUCH;
+                        let mut ti: POINTER_TOUCH_INFO = std::mem::zeroed();
+                        ti.pointerInfo.pointerType = PT_TOUCH;
+                        ti.pointerInfo.pointerFlags = tflags;
+                        ti.pointerInfo.pointerId = event.pointer_id as u32;
+                        ti.pointerInfo.ptPixelLocation = POINT { x, y };
+                        ti.pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+                        ti.touchFlags = TOUCH_FLAG_NONE;
+                        ti.touchMask = TOUCH_MASK_PRESSURE;
+                        ti.pressure = pressure_1024;
+                        *entry.u.touchInfo_mut() = ti;
+                        self.multitouch_map.insert(event.pointer_id, entry);
+                        self.touch_last_seen.insert(event.pointer_id, now);
+
+                        let mut info_vec: Vec<POINTER_TYPE_INFO> =
+                            Vec::with_capacity(self.multitouch_map.len());
+                        for (id, stored) in self.multitouch_map.iter() {
+                            let mut item = *stored;
+                            if *id != event.pointer_id {
+                                // Other stationary fingers must be reported as UPDATE, not repeated DOWN.
+                                (*item.u.touchInfo_mut()).pointerInfo.pointerFlags =
+                                    POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE;
+                                (*item.u.touchInfo_mut()).pointerInfo.ButtonChangeType =
+                                    POINTER_CHANGE_NONE;
+                            }
+                            info_vec.push(item);
+                        }
+                        if !info_vec.is_empty() {
+                            InjectSyntheticPointerInput(
+                                self.touch_device_handle,
+                                info_vec.as_mut_ptr(),
+                                info_vec.len() as u32,
+                            );
+                        }
                     }
                 }
             }

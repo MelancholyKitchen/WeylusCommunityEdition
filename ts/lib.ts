@@ -52,8 +52,12 @@ function run(level: string) {
             } else if ((e as Event | UIEvent).target) {
                 let ev = e as Event;
                 let src = (e.target as any).src;
-                if (ev.target instanceof HTMLVideoElement)
-                    log(LogLevel.ERROR, "视频解码失败：请尝试降低最大视频分辨率或刷新页面后重连（详细错误码见上行日志）: " + src);
+                if (ev.target instanceof HTMLVideoElement) {
+                    // Ignore stale resource error events from previous/revoked blob streams.
+                    if (!(ev.target as HTMLVideoElement).error)
+                        return false;
+                    log(LogLevel.ERROR, "视频解码失败（code=" + (ev.target as HTMLVideoElement).error!.code + "）：可切换编码格式或降低分辨率后重试");
+                }
                 else
                     log(LogLevel.ERROR, "Failed to obtain resource, target: " + ev.target + " type: " + ev.type + " src: " + src + " Error object: " + JSON.stringify(ev));
             } else {
@@ -349,6 +353,7 @@ class Settings {
         settings["pressure_gamma"] = this.pressure_gamma_input.value;
         settings["custom_input_areas"] = this.custom_input_areas;
         settings["client_name"] = this.client_name_input.value;
+        settings["settings_schema"] = 2;
         localStorage.setItem("settings", JSON.stringify(settings));
     }
 
@@ -363,6 +368,13 @@ class Settings {
         }
         try {
             let settings = JSON.parse(settings_string);
+            // One-time migration away from experimental codec/resolution settings saved during debugging.
+            let migrated = Number(settings["settings_schema"]) !== 2;
+            if (migrated) {
+                settings["scale_video"] = "1920";
+                settings["codec_family"] = "h264";
+                settings["bitrate_kbps"] = "0";
+            }
             for (const [key, elem] of this.checks.entries()) {
                 if (typeof settings[key] === "boolean")
                     elem.checked = settings[key];
@@ -1459,12 +1471,20 @@ function handle_messages(
     }
 
     video.onerror = () => {
-        let code = video.error ? video.error.code : -1;
-        let msg = video.error ? video.error.message : "unknown";
-        log(LogLevel.ERROR, `HTMLVideoElement decode error code=${code} message=${msg}`);
+        if (!video.error)
+            return; // Ignore stale/empty resource notifications from previous streams.
+        let code = video.error.code;
+        let msg = video.error.message || "decode error";
+        log(LogLevel.ERROR, `视频解码失败 code=${code} message=${msg}（仅当前流错误）`);
     };
 
     function start_new_stream() {
+        // Clear old stream errors from on-page log panel so stale failures never mislead diagnosis.
+        if (log_pre) {
+            log_pre.textContent = "";
+            no_log_messages = true;
+            log(LogLevel.INFO, "已开始新视频流（已清空旧流日志）");
+        }
         streamGen += 1;
         let gen = streamGen;
         queue = [];
