@@ -30,7 +30,7 @@ impl Default for Settings {
         Self {
             port: 18081,
             access_code: "888888".to_string(),
-            bind_mode: "ipv6".to_string(),
+            bind_mode: "ipv4".to_string(),
             encoder: "cpu".to_string(),
             auto_start: true,
             selected_ip: String::new(),

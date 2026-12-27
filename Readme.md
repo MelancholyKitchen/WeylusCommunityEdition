@@ -1,3 +1,76 @@
+# Weylus — Windows 10/11 + iPad / Apple Pencil Edition
+
+> **衍生开源说明 / Fork Attribution**
+>
+> 本仓库是基于 **[H-M-H/Weylus](https://github.com/H-M-H/Weylus)**（原始项目）与
+> **[electronstudio/WeylusCommunityEdition](https://github.com/electronstudio/WeylusCommunityEdition)**（社区增强版）的深度修改版本。
+> This is an open-source derivative of H-M-H/Weylus and electronstudio/WeylusCommunityEdition.
+> 许可证遵循 **AGPL-3.0-or-later**（部分贡献代码 BSD-3-Clause），详见 [`LICENSE`](./LICENSE) 与 [`CONTRIBUTORS`](./CONTRIBUTORS)；
+> 随二进制分发的 FFmpeg 说明见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)。
+
+用 iPad + Apple Pencil 无线串流 Windows 屏幕并进行低延迟压感手写/绘画：网页端零安装（Safari 直接打开或「添加到主屏幕」），Windows 端提供中文 **Tauri 2 原生控制台**（双击运行、自动后台托管服务、二维码连接、全程零 CMD 黑窗）。
+
+## ✨ 相比上游本分支的主要增强
+
+- **Windows 体验现代化**：Per-Monitor V2 DPI 感知、触控/键盘边界保护、现代化构建脚本（本地锁定 TypeScript 编译器、预编译 FFmpeg 缓存及 SHA-256 校验）。
+- **Apple Pencil 手写与绘画手感**：
+  - 压感曲线（linear/soft/firm/custom + gamma 微调）与最小压感阈值；
+  - 手写笔优先（pen-priority）防手掌误触状态机、修饰键精确跟踪释放；
+  - 悬浮可关闭的压感光标、基于 `requestAnimationFrame` 的移动合并降低输入队列拥塞。
+- **播放与编码**：支持 H.264（默认推荐，Constrained Baseline）/ HEVC / VP9 / AV1 格式选择与码率/分辨率预设、单边有界 PTS、播放头追帧自愈与背压监控、MSE 编码能力检测徽章；详细诊断日志无损回传与「运行日志」排障面板。
+- **Tauri 2 中文控制台**（`desktop-control/`）：
+  - 原生窗口，隐藏控制台拉起 `weylus.exe`（`CREATE_NO_WINDOW`，无黑窗），关闭窗口自动清理托管子进程；
+  - 连接二维码、IPv4/IPv6 模式切换（新用户默认 IPv4）、编码器下拉（CPU / NVENC / MediaFoundation 等）、中文「实时运行日志」同步落盘 `WeylusControl-server.log`；
+  - 支持 `WeylusControl.exe --stop-server` **无窗静默停止**参数，桌面快捷方式一键停止服务不弹黑框。
+- **Phase 3 网络与交互体验**：
+  - **无刷新原地自动重连状态机**：共享 socket 槽位、旧连接迟到回调隔离、`onerror`/`onclose` 单锁防重复调度、切回前台/网络恢复立即重连、**5 秒 WebSocket 握手超时**防止防火墙静默丢包卡死、重连后完整重发配置与播放状态；
+  - **分级连接横幅**：前 4 次失败为蓝色轻提示（无按钮），连续 5 次握手失败才变红并显示「立即重连」；连接成功立即隐藏；
+  - **自定义悬浮快捷工具栏**：可拖动（把手局部事件零泄漏）、可折叠，含撤销/重做/画笔/橡皮与 `Shift`/`Ctrl`/`Alt` 锁定键（断线/失焦自动释放）；
+  - **可选双指手势**（缩放/平移/可选轻点撤销，默认关闭防误触）与侧栏整合的实时码率统计；自适应 `em` 中文排版与外置窄细抽屉拉手。
+
+## 🚀 快速开始（普通用户无需编译）
+
+1. 到本仓库的 **GitHub Releases** 页面下载最新预发布版的 `Weylus-Control-Win-x64-*.zip` 便携压缩包。
+2. 解压到任意目录（例如桌面或 `C:\Tools\Weylus`），**保持压缩包内所有 `.dll` 与两个 `.exe` 在同一目录**。
+3. 双击 **`WeylusControl.exe`**：
+   - 首次运行 Windows SmartScreen 若提示「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」**（本项目未购买商业代码签名证书）；
+   - 首次启动 Windows 防火墙提示时请允许访问（默认端口 **`18081`**）。
+4. 在 Tauri 窗口内确认设置（新用户默认 **IPv4 + 端口 18081 + CPU H.264 Baseline + 自动启动**），iPad 与电脑连接同一局域网后：
+   - 用 iPad 相机或 Safari 扫窗口里的二维码，或直接输入窗口显示带访问码的链接；
+   - 建议先在 iPad 侧栏把「编码格式」选为 **H.264（最兼容）**、「分辨率预设」选 **1080P**；如需全屏 App 体验可用 Safari 分享菜单的「添加到主屏幕」。
+5. 停止服务：关闭控制台窗口会自动停止它托管的服务；也可运行 `WeylusControl.exe --stop-server`（静默无窗口）。
+
+## ⚠️ 已知限制（如实说明）
+
+- **NVENC 与 iPad Safari 不兼容**：实测 NVENC 输出的 H.264（即便 Baseline + VBR 并剥离 filler NAL）会被 iPad Safari MSE 硬解器拒绝（`decode error code=3`）。因此 NVENC 在 Tauri 下拉中标注为**仅供 PC 浏览器测试**，iPad 默认推荐 **CPU 软编（libx264 Baseline）**；也可自行尝试 Windows 原生 **MediaFoundation** 硬编。
+- **VP9 / AV1**：部分 iPad 系统 `isTypeSupported` 返回 true 但 MSE 硬解仍可能 `code=3` 失败；遇到问题切回 H.264。
+- **校园网/企业网隔离**：若 iPad 能打开网页但连不上，优先检查 AP 隔离/客户端隔离、防火墙 18081 入站规则；校园网纯 IPv6 环境可在控制台切换绑定模式为 IPv6。
+- **再分发二进制要求**：自行分发自编译二进制若附带 FFmpeg 预编译库，请一并附带 `LICENSE`、`FFmpeg-LICENSE.txt` 与 `THIRD-PARTY-NOTICES.md`（官方 Releases 压缩包已自动包含）。
+
+## 🛠️ 从源码构建（开发者）
+
+环境要求：Windows 10/11、Visual Studio Build Tools（含 C++ 桌面开发组件与 MSVC）、Rust stable（`x86_64-pc-windows-msvc`）、Node.js 20+ / npm、Python 3。脚本会自动下载并校验预编译 FFmpeg 8.0.1（无需本地编译 FFmpeg）。
+
+```powershell
+# 1. 编译主程序 weylus.exe（含本地 tsc 类型检查、FFmpeg 校验、17 项 Rust 测试与 CLI 冒烟）
+powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1 -Release -RunTests
+
+# 2. 编译 Tauri 2 控制台（产出 weylus-control.exe）
+cd desktop-control
+npm install
+npm run tauri -- build --no-bundle
+```
+
+> 提示：部分安全软件（如火绒等）会拦截工作区内构建脚本程序或合成指针设备创建。脚本默认将 Cargo 编译缓存放到 `%LOCALAPPDATA%\Weylus\cargo-target`，构建产出的可独立运行镜像目录位于 `%LOCALAPPDATA%\Weylus\dist\release`（在仓库外运行 `weylus.exe` 可避免被拦截）。详见 [`docs/build-windows.md`](./docs/build-windows.md)。
+
+## 📚 设计评估与文档
+
+- 一键构建与排障指南：[`docs/build-windows.md`](./docs/build-windows.md)
+- Phase 3 iPad 体验功能说明：[`docs/p3-ipad-features.md`](./docs/p3-ipad-features.md)
+- 上游 PR 评估与取舍记录：[`docs/upstream-pr-assessment.md`](./docs/upstream-pr-assessment.md)
+
+---
+
 **Please checkout my new project [Inara](https://github.com/electronstudio/desktop_remote_mobile_companion) - it does some of the same things Weylus does!**
 
 # Weylus Community Edition

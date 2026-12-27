@@ -120,7 +120,7 @@ these deterministic failures:
 
 Controlled A/B tests proved that the same unsigned helper executable behaved identically by name and
 environment when moved to `%TEMP%` or `D:\<other-dir>`, and only failed when its executable path was
-under `<workspace>`. Therefore `build-windows.ps1` defaults `CARGO_TARGET_DIR` to
+under the local repository directory. Therefore `build-windows.ps1` defaults `CARGO_TARGET_DIR` to
 `%LOCALAPPDATA%\Weylus\cargo-target\<hash>` while staging the final application back into the
 repository's `target/weylus-windows/` folder. This avoids turning off or weakening antivirus protection.
 GitHub Actions does not have this local policy, so the CI job explicitly passes `-CargoTargetDir .\target`

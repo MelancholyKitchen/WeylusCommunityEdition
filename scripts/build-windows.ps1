@@ -362,7 +362,7 @@ try {
     }
 
     # Also mirror to LocalAppData outside the repository: endpoint security software can block
-    # CreateSyntheticPointerDevice for executables located inside <workspace>.
+    # CreateSyntheticPointerDevice for executables located inside the local repository workspace.
     $mirrorDir = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Weylus\dist\$profileName"
     $mirrorExe = Join-Path $mirrorDir "weylus.exe"
     $runningMirror = @(Get-Process weylus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $mirrorExe })
