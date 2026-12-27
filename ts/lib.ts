@@ -50,7 +50,7 @@ function run(level: string) {
                 let ev = e as Event;
                 let src = (e.target as any).src;
                 if (ev.target instanceof HTMLVideoElement)
-                    log(LogLevel.ERROR, "Failed to decode video, try reducing resolution or disabling hardware acceleration and reload the page. Error src: " + src);
+                    log(LogLevel.ERROR, "视频解码失败：请尝试降低最大视频分辨率或刷新页面后重连（详细错误码见上行日志）: " + src);
                 else
                     log(LogLevel.ERROR, "Failed to obtain resource, target: " + ev.target + " type: " + ev.type + " src: " + src + " Error object: " + JSON.stringify(ev));
             } else {

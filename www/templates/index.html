@@ -1,14 +1,15 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 
 <head>
+    <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
     <link rel="stylesheet" href="style.css">
-    <script src="lib.js?v=diag2"></script>
+    <script src="lib.js?v=zh1"></script>
     <script>
         run("{{log_level}}");
     </script>
@@ -23,75 +24,69 @@
     <div id="settings">
         <div id="handle">⠿</div>
         <div id="settings_scroll">
-            <h2>Settings</h2>
+            <h2>设置</h2>
             <section>
-                <label for="window">Capture:</label>
+                <label for="window">捕获屏幕：</label>
                 <select id="window"></select>
-                <button id="refresh">Refresh List</button>
+                <button id="refresh">刷新列表</button>
             </section>
-            <h3>Video</h3>
+            <h3>画面 / 视频</h3>
             <section>
-                <label><input type="checkbox" id="enable_video" checked /> <span>Enable Video</span></label>
-                <label><input type="checkbox" id="energysaving" /> <span>Energy Saving (no video, black
-                        screen)</span></label>
-                <label><input type="checkbox" id="stretch" checked /> <span>Stretch Video</span></label>
-                <button id="fullscreen">Toggle Fullscreen</button>
+                <label><input type="checkbox" id="enable_video" checked /> <span>启用视频画面</span></label>
+                <label><input type="checkbox" id="energysaving" /> <span>省电模式（关闭画面，黑屏）</span></label>
+                <label><input type="checkbox" id="stretch" checked /> <span>拉伸铺满屏幕</span></label>
+                <button id="fullscreen">切换全屏</button>
                 <label {{#if (not capture_cursor_enabled)}}class="hide" {{/if}}>
                     <input type="checkbox" id="capture_cursor" />
-                    <span>Capture Cursor</span>
+                    <span>捕获鼠标指针</span>
                 </label>
-                <label><input type="checkbox" id="aggressive_seeking" checked /> <span>Lower Latency<br>(possibly
-                        choppy)</span></label>
-                <label>Max Video Resolution: <br><input type="range" id="scale_video" min="0.5" max="1.5" step="0.05"
+                <label><input type="checkbox" id="aggressive_seeking" checked /> <span>低延迟优先<br>（画面可能略跳）</span></label>
+                <label>最大视频分辨率缩放： <br><input type="range" id="scale_video" min="0.5" max="1.5" step="0.05"
                         value="1.0" /><output></output></label>
-                <label>Frame Rate: <br><input type="range" id="frame_rate" value="0" /><output>30</output> fps</label>
+                <label>帧率上限： <br><input type="range" id="frame_rate" value="0" /><output>30</output> fps</label>
             </section>
-            <h3>Input</h3>
+            <h3>输入 / 手写笔</h3>
             <section>
-                <label><input type="checkbox" id="enable_mouse" checked /> <span>Enable Mouse</span></label>
-                <label><input type="checkbox" id="enable_stylus" checked /> <span>Enable Stylus</span></label>
-                <label><input type="checkbox" id="enable_touch" checked /> <span>Enable Touch</span></label>
+                <label><input type="checkbox" id="enable_mouse" checked /> <span>启用鼠标输入</span></label>
+                <label><input type="checkbox" id="enable_stylus" checked /> <span>启用手写笔（Apple Pencil）</span></label>
+                <label><input type="checkbox" id="enable_touch" checked /> <span>启用手势触控</span></label>
                 <label {{#if (not uinput_enabled)}}class="hide" {{/if}}>
                     <input type="checkbox" id="uinput_support" checked />
-                    <span>Enable uinput</span>
+                    <span>启用 uinput</span>
                 </label>
-                <label>Min pressure to generate: <br><input type="range" id="min_pressure" min="0" max="1" step="0.01"
+                <label>最小压感阈值： <br><input type="range" id="min_pressure" min="0" max="1" step="0.01"
                         value="0" /></label>
-                <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>Palm rejection (pen priority)</span></label>
-                <label>Pressure curve:
+                <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>防手掌误触（手写笔优先）</span></label>
+                <label>压感曲线：
                     <select id="pressure_curve">
-                        <option value="linear">Linear</option>
-                        <option value="soft">Soft (lighter low end)</option>
-                        <option value="firm">Firm (stronger low end)</option>
-                        <option value="custom">Custom gamma</option>
+                        <option value="linear">线性（标准）</option>
+                        <option value="soft">轻柔（轻压更淡）</option>
+                        <option value="firm">灵敏（轻压出墨快）</option>
+                        <option value="custom">自定义 Gamma 曲线</option>
                     </select>
                 </label>
-                <label>Custom pressure gamma: <br><input type="range" id="pressure_gamma" min="0.3" max="3" step="0.05"
+                <label>自定义压感 Gamma： <br><input type="range" id="pressure_gamma" min="0.3" max="3" step="0.05"
                         value="1" /><output>1.0</output></label>
-                <button id="custom_input_areas" {{#if (not enable_custom_input_areas)}}class="hide" {{/if}}>Custom Input
-                    Area</button>
+                <button id="custom_input_areas" {{#if (not enable_custom_input_areas)}}class="hide" {{/if}}>自定义输入区域</button>
                 <label {{#if (not enable_custom_input_areas)}}class="hide" {{/if}}><input type="checkbox"
-                        id="enable_custom_input_areas" /> <span>Enable Custom Input
-                        Area</span></label>
+                        id="enable_custom_input_areas" /> <span>启用自定义输入区域</span></label>
             </section>
             <section {{#if (not uinput_enabled)}}class="hide" {{/if}}>
-                <label><span>Client Name:</span><br><input type="text" id="client_name" /><br><span>Optional, useful to
-                        distinguish multiple devices.</span></label>
+                <label><span>客户端名称：</span><br><input type="text" id="client_name" /><br><span>可选，用于区分多台连接设备。</span></label>
             </section>
             <section id="displayoptions">
-                <label id="leftylabel"><input type="checkbox" id="lefty" />Swap</label>
-                <label id="vanish">Hide until Reload</label>
+                <label id="leftylabel"><input type="checkbox" id="lefty" />左利手布局</label>
+                <label id="vanish">隐藏设置面板（刷新恢复）</label>
             </section>
             <section id="stats_section">
-                <label><span>FPS (receiving): </span><output id="fps">0</output></label>
-                <label><span>Live buffer backlog: </span><output id="buffer_latency">0 ms</output></label>
+                <label><span>接收帧率 FPS： </span><output id="fps">0</output></label>
+                <label><span>实时缓冲延迟： </span><output id="buffer_latency">0 ms</output></label>
             </section>
             <section id="debug_section">
-                <label><input type="checkbox" id="enable_debug_overlay" /> <span>Debug
-                        Overlay</span></label>
+                <label><input type="checkbox" id="enable_debug_overlay" /> <span>显示输入调试浮层</span></label>
             </section>
             <section id="log_section" class="hide">
-                <label>Log
+                <label>运行日志
                     <pre class="log" id="log" />
                 </label>
             </section>
