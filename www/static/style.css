@@ -829,3 +829,34 @@ body, #settings {
     border-left: none;
     border-right-color: rgba(10, 170, 255, 0.28);
 }
+
+/* Calm non-anxious reconnect pill: slow steady ring spinner + misty glass colors */
+.conn-spinner {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 2px solid rgba(186, 230, 253, 0.25);
+    border-top-color: #bae6fd;
+    animation: conn-calm-spin 1.6s linear infinite;
+}
+@keyframes conn-calm-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .conn-spinner { animation-duration: 3.2s; }
+}
+.conn-banner {
+    background: rgba(166, 66, 78, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 6px 22px rgba(15, 23, 42, 0.24);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    font-weight: 500;
+    letter-spacing: 0.2px;
+}
+.conn-banner.connecting {
+    background: rgba(45, 68, 104, 0.86);
+    border-color: rgba(186, 230, 253, 0.22);
+}

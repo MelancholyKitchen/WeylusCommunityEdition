@@ -2185,6 +2185,7 @@ function init() {
     let banner = document.getElementById("conn_banner");
     let bannerText = document.getElementById("conn_banner_text");
     let retryBtn = document.getElementById("btn_reconnect_now") as HTMLButtonElement;
+    let spinner = document.getElementById("conn_spinner") as HTMLElement;
 
     // connecting=true -> blue quiet auto-reconnect pill (no manual button).
     // connecting=false -> red alert after threshold failures, manual retry button visible.
@@ -2197,6 +2198,9 @@ function init() {
             bannerText.textContent = text;
         if (retryBtn)
             retryBtn.style.display = showRetry ? "" : "none";
+        // Spinner rotates only while auto-reconnect is actively working; hidden when awaiting manual click.
+        if (spinner)
+            spinner.style.display = showRetry ? "none" : "inline-block";
     }
     function hideBanner() {
         if (banner) banner.classList.add("hide");
@@ -2222,9 +2226,9 @@ function init() {
         let delayText = (delay / 1000).toFixed(delay < 2000 ? 1 : 0);
 
         if (connectFailures >= RETRY_BUTTON_THRESHOLD) {
-            setBanner(`已尝试 ${connectFailures} 次仍未连上电脑服务，请检查服务或网络`, false, true);
+            setBanner(`暂未连上电脑服务（已自动尝试 ${connectFailures} 次），可点右侧重试`, false, true);
         } else {
-            setBanner(`正在重新连接电脑…（第 ${connectFailures} 次未连上，${delayText} 秒后重试）`, true, false);
+            setBanner(`正在重新连接电脑，请稍候…（${delayText} 秒后自动再试）`, true, false);
         }
         reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
@@ -2245,7 +2249,7 @@ function init() {
         }
         if (currentCleanupTimers) { try { currentCleanupTimers(); } catch (_) { } currentCleanupTimers = null; }
         reconnectScheduled = false;
-        setBanner(connectFailures > 0 ? `正在重新连接电脑…（第 ${connectFailures + 1} 次尝试）` : "正在连接电脑服务…", true, false);
+        setBanner(connectFailures > 0 ? "正在重新连接电脑，请稍候…" : "正在连接电脑服务…", true, false);
 
         let oldWs = currentSocket;
         let ws = new WebSocket(wsUrl);

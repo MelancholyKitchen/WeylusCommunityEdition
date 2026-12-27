@@ -126,7 +126,8 @@
         </div>
     </div>
 
-    <div id="conn_banner" class="conn-banner hide">
+    <div id="conn_banner" class="conn-banner hide" role="status" aria-live="polite">
+        <span id="conn_spinner" class="conn-spinner" aria-hidden="true"></span>
         <span id="conn_banner_text">正在连接…</span>
         <button id="btn_reconnect_now" type="button">立即重连</button>
     </div>
