@@ -2027,7 +2027,36 @@ function releaseAllLatchedModifiers(sendUp: boolean) {
     mods.forEach((el) => el.classList.remove("tb-active"));
 }
 
+let pullGuardStartY = 0;
+
+function applyPullDownExitSetting() {
+    let allow = !!(settings && settings.checks.get("pulldown_exit_fullscreen") && settings.checks.get("pulldown_exit_fullscreen").checked);
+    document.documentElement.classList.toggle("allow-pulldown-exit", allow);
+}
+
+function setupPullDownGuard() {
+    applyPullDownExitSetting();
+    let cb = settings.checks.get("pulldown_exit_fullscreen");
+    if (cb) cb.onchange = () => { settings.save_settings(); applyPullDownExitSetting(); };
+
+    document.addEventListener("touchstart", (e: TouchEvent) => {
+        if (e.touches.length > 0)
+            pullGuardStartY = e.touches[0].clientY;
+    }, { passive: true, capture: true });
+
+    document.addEventListener("touchmove", (e: TouchEvent) => {
+        if (document.documentElement.classList.contains("allow-pulldown-exit"))
+            return;
+        let target = e.target as HTMLElement;
+        if (target && target.closest && target.closest("#settings"))
+            return; // Never block scrolling inside the settings sidebar.
+        if (e.touches.length === 1 && (e.touches[0].clientY - pullGuardStartY) > 8)
+            e.preventDefault();
+    }, { passive: false, capture: true });
+}
+
 function setupP3Overlays() {
+    setupPullDownGuard();
     let toolbar = document.getElementById("floating_toolbar");
     if (!toolbar)
         return;

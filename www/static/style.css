@@ -860,3 +860,47 @@ body, #settings {
     background: rgba(45, 68, 104, 0.86);
     border-color: rgba(186, 230, 253, 0.22);
 }
+
+/* Tiny translucent drawer handle matching exact sidebar color */
+#handle {
+    right: 100%;
+    left: auto;
+    margin-right: 0;
+    margin-left: 0;
+    top: 20px;
+    width: 1.05em;
+    min-height: 2.5em;
+    padding: 0;
+    border-radius: 8px 0 0 8px;
+    border: none;
+    box-shadow: -1px 1px 4px rgba(0, 0, 0, 0.14);
+    background: var(--background-color-1);
+    color: inherit;
+    font-size: 100%;
+    opacity: 0.62;
+}
+#handle:hover, #handle:active {
+    opacity: 1;
+}
+#settings.lefty #handle,
+.lefty #handle {
+    left: 100%;
+    right: auto;
+    margin-left: 0;
+    margin-right: 0;
+    border-radius: 0 8px 8px 0;
+    background: var(--background-color-1);
+}
+#settings_scroll {
+    overscroll-behavior: contain;
+}
+
+/* Pull-down-to-exit-fullscreen guard (default disabled unless checkbox enabled) */
+html:not(.allow-pulldown-exit), html:not(.allow-pulldown-exit) body {
+    overscroll-behavior: none;
+    overscroll-behavior-y: none;
+}
+html:not(.allow-pulldown-exit) video,
+html:not(.allow-pulldown-exit) canvas {
+    touch-action: none;
+}
