@@ -8,8 +8,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mobile-web-app-capable" content="yes">
     <title>Weylus</title>
-    <link rel="stylesheet" href="style.css?v=ui5">
-    <script src="lib.js?v=p3a"></script>
+    <link rel="stylesheet" href="style.css?v=ui6">
+    <script src="lib.js?v=p3b"></script>
     <script>
         run("{{log_level}}");
     </script>
@@ -85,7 +85,8 @@
                         value="0" /></label>
                 <label><input type="checkbox" id="pen_palm_rejection" checked /> <span>防手掌误触（手写笔优先）</span></label>
                 <label><input type="checkbox" id="pen_cursor_show" checked /> <span>显示笔尖位置光标</span></label>
-                <label><input type="checkbox" id="pulldown_exit_fullscreen" /> <span>允许下拉手势退出全屏（默认关）</span></label>
+                <label><input type="checkbox" id="pulldown_exit_fullscreen" /> <span>允许下拉退出全屏（仅手指顶部下拉，默认关）</span></label>
+                <label><input type="checkbox" id="use_native_fullscreen" /> <span>使用系统原生全屏（原生自带下拉与左上按钮）</span></label>
                 <label><input type="checkbox" id="show_toolbar" checked /> <span>显示悬浮快捷工具栏</span></label>
                 <label><input type="checkbox" id="gesture_enabled" /> <span>启用手势映射（双指缩放/平移）</span></label>
                 <label><input type="checkbox" id="gesture_tap_undo" /> <span>双指轻点触发撤销（需开启手势）</span></label>
@@ -138,7 +139,6 @@
             <span class="p3-title"><span class="grip-dots">⋮⋮</span> 工具</span>
             <span class="p3-head-btns">
                 <button id="tb_collapse" type="button" title="收起/展开">－</button>
-                <button id="tb_hide" type="button" title="隐藏">×</button>
             </span>
         </div>
         <div id="tb_body" class="tb-body">

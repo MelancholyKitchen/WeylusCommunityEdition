@@ -904,3 +904,25 @@ html:not(.allow-pulldown-exit) video,
 html:not(.allow-pulldown-exit) canvas {
     touch-action: none;
 }
+
+/* Pseudo fullscreen: pure CSS viewport fill with NO native iOS fullscreen layer, so no system swipe-down-to-exit and no system top-left button */
+main.pseudo-fs {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    z-index: 400 !important;
+}
+body.pseudo-fs-body {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+}
+#settings {
+    z-index: 1000;
+}

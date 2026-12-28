@@ -2027,7 +2027,49 @@ function releaseAllLatchedModifiers(sendUp: boolean) {
     mods.forEach((el) => el.classList.remove("tb-active"));
 }
 
-let pullGuardStartY = 0;
+let pseudoFsActive = false;
+let pullTrack = { active: false, startY: 0, startX: 0, touchType: "" };
+
+// Pure gesture predicate for custom pseudo-fullscreen pull-down exit.
+function shouldExitOnTopPull(startY: number, dx: number, dy: number, touchType: string, enabled: boolean, fsActive: boolean): boolean {
+    if (!enabled || !fsActive)
+        return false;
+    if (touchType === "stylus")
+        return false; // Apple Pencil downward strokes NEVER exit fullscreen.
+    if (startY > 120 || dy < 100)
+        return false; // Must start near top of screen and pull down clearly.
+    return Math.abs(dx) < Math.max(60, dy * 0.6);
+}
+
+function nativeFullscreenPreferred(): boolean {
+    return !!(settings && settings.checks.get("use_native_fullscreen") && settings.checks.get("use_native_fullscreen").checked);
+}
+
+function updateFullscreenButtonText() {
+    let b = document.getElementById("fullscreen") as HTMLButtonElement;
+    if (!b) return;
+    let active = nativeFullscreenPreferred() ? !!document.fullscreenElement : pseudoFsActive;
+    b.textContent = active ? "退出全屏" : "切换全屏";
+}
+
+function refreshAfterFsToggle() {
+    pointer_rect_cache = null;
+    window.setTimeout(() => {
+        pointer_rect_cache = null;
+        stretch_video();
+        if (window.onresize)
+            window.onresize(new Event("resize") as any);
+    }, 60);
+}
+
+function togglePseudoFullscreen() {
+    pseudoFsActive = !pseudoFsActive;
+    let m = document.getElementById("main");
+    if (m) m.classList.toggle("pseudo-fs", pseudoFsActive);
+    document.body.classList.toggle("pseudo-fs-body", pseudoFsActive);
+    updateFullscreenButtonText();
+    refreshAfterFsToggle();
+}
 
 function applyPullDownExitSetting() {
     let allow = !!(settings && settings.checks.get("pulldown_exit_fullscreen") && settings.checks.get("pulldown_exit_fullscreen").checked);
@@ -2038,21 +2080,39 @@ function setupPullDownGuard() {
     applyPullDownExitSetting();
     let cb = settings.checks.get("pulldown_exit_fullscreen");
     if (cb) cb.onchange = () => { settings.save_settings(); applyPullDownExitSetting(); };
+    let ncb = settings.checks.get("use_native_fullscreen");
+    if (ncb) ncb.onchange = () => { settings.save_settings(); updateFullscreenButtonText(); };
 
     document.addEventListener("touchstart", (e: TouchEvent) => {
-        if (e.touches.length > 0)
-            pullGuardStartY = e.touches[0].clientY;
+        if (e.touches.length === 0) return;
+        let target = e.target as HTMLElement;
+        if (target && target.closest && target.closest("#settings")) {
+            pullTrack.active = false;
+            return;
+        }
+        let t = e.touches[0];
+        pullTrack = { active: true, startY: t.clientY, startX: t.clientX, touchType: (t as any).touchType || "" };
     }, { passive: true, capture: true });
 
     document.addEventListener("touchmove", (e: TouchEvent) => {
-        if (document.documentElement.classList.contains("allow-pulldown-exit"))
+        if (!pullTrack.active || e.touches.length !== 1) return;
+        let t = e.touches[0];
+        let dy = t.clientY - pullTrack.startY;
+        let dx = t.clientX - pullTrack.startX;
+        // In pseudo fullscreen, pull-down exit is controlled 100% by our checkbox and ignores stylus.
+        if (!nativeFullscreenPreferred()) {
+            let allow = !!(settings && settings.checks.get("pulldown_exit_fullscreen") && settings.checks.get("pulldown_exit_fullscreen").checked);
+            if (shouldExitOnTopPull(pullTrack.startY, dx, dy, pullTrack.touchType, allow, pseudoFsActive)) {
+                pullTrack.active = false;
+                togglePseudoFullscreen();
+            }
             return;
-        let target = e.target as HTMLElement;
-        if (target && target.closest && target.closest("#settings"))
-            return; // Never block scrolling inside the settings sidebar.
-        if (e.touches.length === 1 && (e.touches[0].clientY - pullGuardStartY) > 8)
-            e.preventDefault();
+        }
     }, { passive: false, capture: true });
+
+    for (let ev of ["touchend", "touchcancel"]) {
+        document.addEventListener(ev, () => { pullTrack.active = false; }, { passive: true, capture: true });
+    }
 }
 
 function setupP3Overlays() {
@@ -2184,15 +2244,22 @@ function init() {
     };
 
     let toggle_fullscreen_btn = document.getElementById("fullscreen") as HTMLButtonElement;
-    if (document.exitFullscreen) {
+    if (toggle_fullscreen_btn) {
         toggle_fullscreen_btn.onclick = () => {
-            if (!document.fullscreenElement)
-                document.body.requestFullscreen({ navigationUI: "hide" });
-            else
-                document.exitFullscreen();
+            if (!nativeFullscreenPreferred()) {
+                togglePseudoFullscreen();
+            } else if (document.exitFullscreen) {
+                if (!document.fullscreenElement)
+                    document.body.requestFullscreen({ navigationUI: "hide" });
+                else
+                    document.exitFullscreen();
+            } else {
+                // Fallback if platform lacks native Fullscreen API: still use our CSS pseudo fullscreen.
+                togglePseudoFullscreen();
+            }
         };
-    } else if (toggle_fullscreen_btn && toggle_fullscreen_btn.parentElement) {
-        toggle_fullscreen_btn.parentElement.removeChild(toggle_fullscreen_btn);
+        document.addEventListener("fullscreenchange", () => { updateFullscreenButtonText(); refreshAfterFsToggle(); });
+        updateFullscreenButtonText();
     }
 
     setupP3Overlays();
